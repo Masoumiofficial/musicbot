@@ -31,14 +31,18 @@ $bot_dl_subdomain = "dl";
  |                                      عوامل + متن ترانه)؛ اگر صفحه خوانده نشد یا لینک فایل نداشت، API قدیمی پشتیبان است
  |                   'page' = فقط صفحه      'api' = فقط API قدیمی (رفتار قبلی)
  |  $bot_source_artist_url : صفحه‌ی فهرست آهنگ‌های یک هنرمند برای «آرشیو هنرمندان» ({artist} = نامک انگلیسی هنرمند)
+ |  $bot_source_artist_video_url / $bot_source_artist_album_url : همان برای تب‌های «موزیک ویدیوها» و «آلبوم‌ها»ی آرشیو
+ |                   (خالی = از $bot_source_artist_url ساخته می‌شود: /musics → /videos و /albums)
  |  آزمایش: bot/source-test.php?url=لینک-آهنگ   و   bot/source-test.php?feed=1
  * ------------------------------------------------------ */
 $bot_feed_urls = [
     'https://www.mybia2music.com/new-sitemap.xml',
     'https://www.mybia2music.com/feed',
 ];
-$bot_source_parser     = 'auto';
-$bot_source_artist_url = 'https://www.mybia2music.com/artists/{artist}/musics';
+$bot_source_parser           = 'auto';
+$bot_source_artist_url       = 'https://www.mybia2music.com/artists/{artist}/musics';
+$bot_source_artist_video_url = 'https://www.mybia2music.com/artists/{artist}/videos';
+$bot_source_artist_album_url = 'https://www.mybia2music.com/artists/{artist}/albums';
 
 /* -------------------------------------------------------
  |  ورود به پنل ربات (HTTP Basic Auth)

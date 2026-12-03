@@ -244,14 +244,33 @@ function bm_source_parse($html, $url = '') {
     }
     if (($song === '' || $artist === '') && preg_match('#<h1\b[^>]*>(.*?)</h1>#isu', $body, $m)) {
         $pieces = array_values(array_filter(array_map('bm_source_text', preg_split('#<[^>]+>#', $m[1]))));
+        if (count($pieces) >= 2 && preg_match('/^دانلود(?:\s|$)/u', $pieces[0])) {
+            array_shift($pieces); // «دانلود موزیک ویدیو» / «دانلود آلبوم» ابتدای h1 برچسب است، نه نام اثر
+        }
         if (count($pieces) >= 2) {
             $song   = $song !== '' ? $song : $pieces[0];
             $artist = $artist !== '' ? $artist : $pieces[1];
+        } elseif (count($pieces) === 1 && $song === '') {
+            $song = $pieces[0]; // صفحه‌ی ویدیو: h1 فقط نام اثر را دارد؛ خواننده از عنوان صفحه (پایین)
+        }
+    }
+    if ($artist === '' && $song !== '' && $title !== '') {
+        // عنوان صفحه: «موزیک ویدیو فرزاد فرزین گل گل | کیفیت ۱۰۸۰» / «آلبوم رضا بهرام نیمی از من» → بدون پیشوند نوع و «| …»؛
+        // اگر به نام اثر ختم شود، باقی‌مانده نام خواننده است
+        $t = trim((string) preg_replace('/\s*\|.*$/su', '', $title));
+        $t = trim((string) preg_replace('/^(?:دانلود\s+)?(?:موزیک[\s\x{200C}]*وید[یئ]و|وید[یئ]و|آهنگ|آلبوم|ریمیکس|مداحی|پادکست|تیزر)\s+/u', '', $t));
+        $song_len = mb_strlen($song, 'UTF-8');
+        if (mb_strlen($t, 'UTF-8') > $song_len && mb_substr($t, -$song_len, null, 'UTF-8') === $song) {
+            $artist = bm_source_text(mb_substr($t, 0, mb_strlen($t, 'UTF-8') - $song_len, 'UTF-8'));
         }
     }
 
     /* --- نام انگلیسی: نام فایل «Artist - Song.mp3»؛ وگرنه JSON-LD / نامک خواننده / عنوان صفحه --- */
-    $file      = bm_source_names_from_file($links['320'] !== '' ? $links['320'] : $links['128']);
+    $file = bm_source_names_from_file($links['320'] !== '' ? $links['320'] : $links['128']);
+    if ($file['artist_en'] === '' && $file['song_en'] === '' && !empty($links['video'])) {
+        // صفحه‌ی موزیک ویدیو (بدون mp3): نام فایل ویدیو «Artist - Song 1080.mp4»
+        $file = array_merge($file, bm_source_names_from_video($links['video'][0]));
+    }
     $song_en   = '';
     $artist_en = '';
     if ($file['artist_en'] !== '' && $file['song_en'] !== '') {
@@ -847,7 +866,7 @@ function bm_source_lyrics($body, $song = '') {
  * ------------------------------------------------------ */
 
 /**
- * فهرست آهنگ‌های یک هنرمند از صفحه‌ی هنرمند سایت مبدأ (/artists/{slug}/musics)
+ * فهرست آهنگ‌های یک هنرمند از صفحه‌ی هنرمند سایت مبدأ (/artists/{slug}/musics؛ صفحه‌های /videos و /albums همان ساختار را دارند)
  * هر آیتم: لینک /{id}/{slug} + «<strong>نام آهنگ</strong> نام خواننده» (یا alt تصویر «نام خواننده نام آهنگ»)
  * خروجی: [['url' => …, 'artist' => …, 'song' => …], …] به ترتیب صفحه (جدیدترین اول)، بدون تکرار
  */
@@ -861,10 +880,10 @@ function bm_source_artist_listing($html, $base = '') {
     }
     $body = bm_source_body($html);
 
-    // نام هنرمند از عنوان بخش/صفحه: «جدیدترین آهنگ‌های شاهین بنان»
+    // نام هنرمند از عنوان بخش/صفحه: «جدیدترین آهنگ‌های شاهین بنان» / «موزیک ویدیوهای فرزاد فرزین» / «آلبوم‌های رضا بهرام»
     $artist = '';
     foreach ([bm_source_meta($html, 'property', 'og:title'), preg_match('#<title[^>]*>(.*?)</title>#isu', $html, $m) ? $m[1] : '', $body] as $hay) {
-        if (preg_match('/آهنگ[\s\x{200C}]*های\s+([^<>|«»]{2,80}?)\s*(?:[|<«»]|$)/u', (string) $hay, $m)) {
+        if (preg_match('/(?:آهنگ|موزیک[\s\x{200C}]*وید[یئ]و|وید[یئ]و|آلبوم|تیزر|ریمیکس)[\s\x{200C}]*های\s+([^<>|«»]{2,80}?)\s*(?:[|<«»]|$)/u', (string) $hay, $m)) {
             $artist = bm_source_text($m[1]);
             if ($artist !== '') {
                 break;
@@ -917,6 +936,218 @@ function bm_source_artist_listing($html, $base = '') {
         $out[] = $item;
     }
     return $out;
+}
+
+/* -------------------------------------------------------
+ |  موزیک ویدیو و آلبوم (آرشیو هنرمندان → پست‌ساز)
+ * ------------------------------------------------------ */
+
+/**
+ * لینک‌های کیفیت‌های موزیک ویدیو از صفحه‌ی ویدیو: ['1080' => url, '720' => url, '480' => url] (فقط کیفیت‌های موجود)
+ * کیفیت از متن دکمه («1080p Full HD»، «720p HD»، «480p SD»؛ ویدیوهای قدیمی «HD»/«HQ») یا نام فایل («… 1080.mp4») خوانده می‌شود؛
+ * لینکی که کیفیتش معلوم نشد به بالاترین جای خالی می‌رود (صفحه بالاترین کیفیت را اول می‌گذارد)
+ */
+function bm_source_video_links($body, $base = '') {
+    $out     = ['1080' => '', '720' => '', '480' => ''];
+    $unknown = [];
+    $seen    = [];
+    if (preg_match_all('#<a\b[^>]*\bhref=(["\'])(.*?)\1[^>]*>(.*?)</a>#isu', (string) $body, $anchors, PREG_SET_ORDER)) {
+        foreach ($anchors as $anchor) {
+            $href = html_entity_decode($anchor[2], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            if (!preg_match('#\.(?:mp4|mkv|webm|mov)(?:$|[?\#])#i', $href)) {
+                continue;
+            }
+            $href = bm_source_abs_url($href, $base);
+            if (isset($seen[$href])) {
+                continue;
+            }
+            $seen[$href] = true;
+            $quality = bm_source_video_quality_of($href, bm_source_text(preg_replace('#<[^>]+>#', ' ', $anchor[3])));
+            if ($quality !== '' && $out[$quality] === '') {
+                $out[$quality] = $href;
+            } else {
+                $unknown[] = $href;
+            }
+        }
+    }
+    if (empty($seen) && preg_match_all('#https?://[^\s"\'<>\\\\]+?\.(?:mp4|mkv|webm|mov)(?=$|["\'<>\s?\#])#iu', (string) $body, $m)) {
+        // دکمه‌ای نبود: هر آدرس ویدیو داخل صفحه (مثلاً src پخش‌کننده)
+        foreach (array_unique($m[0]) as $href) {
+            $href    = html_entity_decode($href, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            $quality = bm_source_video_quality_of($href, '');
+            if ($quality !== '' && $out[$quality] === '') {
+                $out[$quality] = $href;
+            } else {
+                $unknown[] = $href;
+            }
+        }
+    }
+    foreach (array_unique($unknown) as $href) {
+        if (in_array($href, $out, true)) {
+            continue;
+        }
+        foreach (['1080', '720', '480'] as $quality) {
+            if ($out[$quality] === '') {
+                $out[$quality] = $href;
+                break;
+            }
+        }
+    }
+    return array_filter($out);
+}
+
+/** کیفیت ویدیو از متن دکمه یا نام فایل: '1080' | '720' | '480' | '' (نامشخص) */
+function bm_source_video_quality_of($href, $text) {
+    $name = rawurldecode((string) basename((string) parse_url((string) $href, PHP_URL_PATH)));
+    foreach ([bm_source_latin_digits($text), $name] as $hay) {
+        if ($hay === '') {
+            continue;
+        }
+        if (preg_match('/(?<!\d)(?:1080|2160)(?!\d)|\b4k\b|full\s*hd/iu', $hay)) {
+            return '1080';
+        }
+        if (preg_match('/(?<!\d)720(?!\d)/u', $hay)) {
+            return '720';
+        }
+        if (preg_match('/(?<!\d)(?:480|360|240)(?!\d)/u', $hay)) {
+            return '480';
+        }
+        if (preg_match('/(?<![a-z])hd(?![a-z])/iu', $hay)) {
+            return '720'; // ویدیوهای قدیمی: «- HD [Bia2Music].mp4»
+        }
+        if (preg_match('/(?<![a-z])(?:hq|sd|lq|low|mobile)(?![a-z])/iu', $hay)) {
+            return '480'; // «- HQ [Bia2Music].mp4»
+        }
+    }
+    return '';
+}
+
+/**
+ * نام انگلیسی خواننده و اثر از نام فایل ویدیو: «Farzad Farzin - Gel Gel 1080.mp4» یا «Farzad Farzin - Nagi ke Nagoftam - HD [Bia2Music].mp4»
+ * خروجی: ['artist_en', 'song_en'] (خالی اگر نام لاتین نداشت)
+ */
+function bm_source_names_from_video($href) {
+    $out  = ['artist_en' => '', 'song_en' => ''];
+    $href = trim((string) $href);
+    if ($href === '') {
+        return $out;
+    }
+    $name = (string) basename((string) parse_url($href, PHP_URL_PATH));
+    for ($i = 0; $i < 2 && preg_match('/%[0-9A-Fa-f]{2}/', $name); $i++) {
+        $name = rawurldecode($name);
+    }
+    $name = preg_replace('/\.(?:mp4|mkv|webm|mov|avi)$/i', '', $name);
+    $name = preg_replace('/\s*[\[\(][^\[\]\(\)]*(?:bia2music|b2m|www\.|\.com|\.ir|\.net)[^\[\]\(\)]*[\]\)]\s*/iu', ' ', (string) $name); // «[Bia2Music]»
+    $name = trim(preg_replace('/\s+/', ' ', str_replace('_', ' ', (string) $name)));
+    for ($i = 0; $i < 3; $i++) {
+        // کیفیت در انتها: «1080»، «720p»، «- HD»، «Full HD»، «HQ»، «SD»، «4K»
+        $next = preg_replace('/(?:\s*[\-–]\s*|\s+)(?:(?:full\s*)?hd|hq|sd|lq|4k|(?:2160|1080|720|480|360|240)p?)\s*$/iu', '', $name);
+        if ($next === $name) {
+            break;
+        }
+        $name = trim((string) $next);
+    }
+    $name = trim((string) $name, " -–");
+    if ($name === '' || !preg_match('/[A-Za-z]/', $name)) {
+        return $out;
+    }
+    if (strpos($name, ' - ') !== false) {
+        list($artist, $song) = explode(' - ', $name, 2);
+        $out['artist_en'] = trim($artist);
+        $out['song_en']   = trim(str_replace(' - ', ' ', $song));
+    } else {
+        $out['song_en'] = $name;
+    }
+    return $out;
+}
+
+/**
+ * نام انگلیسی خواننده و آلبوم از پوشه‌ی فایل قطعه: «…/Reza Bahram - Nimi Az Man/Reza Bahram - 04 - Janam.mp3» یا پوشه‌ی «… [128]»
+ * خروجی: ['artist_en', 'album_en'] (خالی اگر پوشه به شکل «Artist - Album» نبود)
+ */
+function bm_source_names_from_folder($href) {
+    $out  = ['artist_en' => '', 'album_en' => ''];
+    $path = (string) parse_url(trim((string) $href), PHP_URL_PATH);
+    $dir  = (string) basename((string) dirname($path));
+    for ($i = 0; $i < 2 && preg_match('/%[0-9A-Fa-f]{2}/', $dir); $i++) {
+        $dir = rawurldecode($dir);
+    }
+    $dir = preg_replace('/\s*[\[\(](?:128|320|64|192)(?:\s*kbps)?[\]\)]\s*$/i', '', $dir);
+    $dir = trim(preg_replace('/\s+/', ' ', str_replace('_', ' ', (string) $dir)));
+    if ($dir === '' || !preg_match('/[A-Za-z]/', $dir) || strpos($dir, ' - ') === false) {
+        return $out;
+    }
+    list($artist, $album) = explode(' - ', $dir, 2);
+    $out['artist_en'] = trim($artist);
+    $out['album_en']  = trim($album);
+    return $out;
+}
+
+/** نام قطعه بدون شماره‌ی ابتدای نام فایل: «04 - Janam» / «04. Janam» / «04 Janam» → «Janam»؛ شماره در ['no'] برمی‌گردد (0 = نداشت) */
+function bm_source_track_name_en($song_en) {
+    $song_en = trim((string) $song_en);
+    $no      = 0;
+    if (preg_match('/^(\d{1,3})\s*(?:[\-–.)_]\s*|\s+)(?=\S)(.+)$/u', $song_en, $m) && preg_match('/[A-Za-z]/', $m[2])) {
+        $no      = (int) $m[1];
+        $song_en = trim($m[2]);
+    }
+    return ['name' => $song_en, 'no' => $no];
+}
+
+/**
+ * قطعه‌های یک آلبوم از صفحه‌ی آلبوم سایت مبدأ: بخش «ترک‌های آلبوم» (تا تیتر بعدی)؛ هر قطعه لینک /{id}/{slug} با نام قطعه
+ * (صفحه‌ی آلبوم خودش لینک mp3 ندارد؛ لینک‌های 320/128 هر قطعه در صفحه‌ی همان قطعه است — bm_source_read)
+ * خروجی: [['url' => …, 'song' => …], …] به ترتیب صفحه، بدون تکرار و بدون خود صفحه؛ اگر بخش پیدا نشد آرایه‌ی خالی
+ */
+function bm_source_album_tracks($html, $base = '', $self_url = '') {
+    $html = (string) $html;
+    if (trim($html) === '') {
+        return [];
+    }
+    if (!preg_match('//u', $html)) {
+        $html = (string) @iconv('UTF-8', 'UTF-8//IGNORE', $html);
+    }
+    $body    = bm_source_body($html);
+    $self_id = preg_match('#/(\d{4,})/[^/]+#', (string) $self_url, $m) ? $m[1] : '';
+
+    // هر جایی که «ترک‌های آلبوم» آمده (تیتر بخش): از آن‌جا تا تیتر بعدی یا «نظرات»؛ اولین محدوده‌ای که لینک قطعه دارد
+    if (!preg_match_all('/ترک[\s\x{200C}]*های\s+آلبوم/u', $body, $heads, PREG_OFFSET_CAPTURE)) {
+        return [];
+    }
+    foreach ($heads[0] as $head) {
+        $region = substr($body, $head[1] + strlen($head[0]));
+        $region = preg_replace('#^[^<]*</h[1-6]>#iu', '', $region, 1); // پایان تگ تیتر خود بخش
+        $cut    = strlen($region);
+        foreach (['#<h[12]\b#iu', '#<footer\b#iu', '/>\s*نظرات\s*</u', '/(?:آهنگ|آلبوم|ویدیو)[\s\x{200C}]*های\s+(?:مشابه|دیگر|بیشتر|پیشنهادی)/u'] as $stop) {
+            if (preg_match($stop, $region, $sm, PREG_OFFSET_CAPTURE) && $sm[0][1] < $cut) {
+                $cut = $sm[0][1];
+            }
+        }
+        $region = substr($region, 0, $cut);
+        if (!preg_match_all('#<a\b[^>]*\bhref=(["\'])([^"\']*?/\d{4,}/[^"\'/?\#]+/?)\1[^>]*>(.*?)</a>#isu', $region, $anchors, PREG_SET_ORDER)) {
+            continue;
+        }
+        $items = [];
+        foreach ($anchors as $anchor) {
+            $url = rtrim(bm_source_abs_url(html_entity_decode($anchor[2], ENT_QUOTES | ENT_HTML5, 'UTF-8'), $base), '/');
+            $key = preg_match('#/(\d{4,})/[^/]+$#', $url, $m) ? $m[1] : $url;
+            if ($self_id !== '' && $key === $self_id) {
+                continue;
+            }
+            $inner = $anchor[3];
+            $song  = preg_match('#<(strong|b|h[1-6])\b[^>]*>(.*?)</\1>#isu', $inner, $m) ? bm_source_text($m[2]) : bm_source_text(preg_replace('#<img\b[^>]*>#iu', ' ', $inner));
+            $song  = trim((string) preg_replace('/^[0-9۰-۹]{1,2}\s*[.\-–)]\s+(?=\S)/u', '', $song)); // «01. نام» → «نام»
+            if (!isset($items[$key])) {
+                $items[$key] = ['url' => $url, 'song' => $song];
+            } elseif ($items[$key]['song'] === '' && $song !== '') {
+                $items[$key]['song'] = $song;
+            }
+        }
+        if (!empty($items)) {
+            return array_values($items);
+        }
+    }
+    return [];
 }
 
 /** برچسب فارسی نوع صفحه برای گزارش */

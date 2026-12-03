@@ -1,14 +1,59 @@
 <?php
 /**
  * توابع آرشیو هنرمندان
- *  - خواندن فهرست آهنگ‌های یک هنرمند از صفحه‌ی سایت مبدأ
- *  - تعیین وضعیت هر آهنگ در سایت (ثبت شده / قدیمی / هم‌نام / آماده‌ی ارسال)
+ *  - خواندن فهرست آهنگ‌ها / موزیک ویدیوها / آلبوم‌های یک هنرمند از صفحه‌ی سایت مبدأ
+ *  - تعیین وضعیت هر مورد در سایت (ثبت شده / قدیمی / هم‌نام / آماده‌ی ارسال)
  *  - خواندن نتیجه‌ی واقعی manual.php (نشانگر BM_RESULT که ربات در خروجی می‌گذارد)
+ *
+ * نوع آرشیو ($type): music (تک‌آهنگ؛ ارسال با ربات bot/manual.php) | video (موزیک ویدیو) | album (آلبوم)
+ * — ویدیو و آلبوم با موتور پست‌ساز ثبت می‌شوند (core/media.php) و عنوانشان از الگوی همان نوع در postsaz/config.php است.
  *
  * این فایل بدون وردپرس هم قابل include است؛ فقط bm_archive_classify_items به $wpdb نیاز دارد.
  */
 
 if (!function_exists('bm_archive_norm')) {
+
+    /** نوع‌های آرشیو: برچسب‌ها برای رابط کاربری و کلید نوع متناظر در postsaz/config.php */
+    function bm_archive_types() {
+        return [
+            'music' => ['label' => 'آهنگ', 'plural' => 'آهنگ‌ها', 'icon' => '♪', 'postsaz' => 'music', 'listing' => 'musics'],
+            'video' => ['label' => 'موزیک ویدیو', 'plural' => 'موزیک ویدیوها', 'icon' => '▶', 'postsaz' => 'video', 'listing' => 'videos'],
+            'album' => ['label' => 'آلبوم', 'plural' => 'آلبوم‌ها', 'icon' => '▤', 'postsaz' => 'album', 'listing' => 'albums'],
+        ];
+    }
+
+    /** نوع معتبر یا music */
+    function bm_archive_type($type) {
+        $types = bm_archive_types();
+        $type  = (string) $type;
+        return isset($types[$type]) ? $type : 'music';
+    }
+
+    /**
+     * آدرس صفحه‌ی فهرست هنرمند در سایت مبدأ برای یک نوع
+     * music: $bot_source_artist_url — video/album: $bot_source_artist_video_url / $bot_source_artist_album_url (bot/config.php)،
+     * و اگر خالی بود از آدرس آهنگ‌ها ساخته می‌شود (…/musics → …/videos و …/albums)
+     */
+    function bm_archive_listing_url($type, $artist_slug) {
+        $type  = bm_archive_type($type);
+        $types = bm_archive_types();
+        $music = isset($GLOBALS['bot_source_artist_url']) && is_string($GLOBALS['bot_source_artist_url']) && $GLOBALS['bot_source_artist_url'] !== ''
+            ? $GLOBALS['bot_source_artist_url']
+            : 'https://www.mybia2music.com/artists/{artist}/musics';
+        $template = $music;
+        if ($type !== 'music') {
+            $key      = 'bot_source_artist_' . $type . '_url';
+            $template = isset($GLOBALS[$key]) && is_string($GLOBALS[$key]) ? trim($GLOBALS[$key]) : '';
+            if ($template === '') {
+                $suffix   = $types[$type]['listing'];
+                $template = preg_replace('#/musics/?(?=$|[?\#])#', '/' . $suffix, $music, 1, $n);
+                if (!$n) {
+                    $template = rtrim($music, '/') . '/' . $suffix;
+                }
+            }
+        }
+        return str_replace('{artist}', rawurlencode((string) $artist_slug), $template);
+    }
 
     /** فاصله‌های تکراری/نیم‌فاصله‌های اضافه را یکی می‌کند تا «ساز و آواز  1» و «ساز و آواز 1» یکی شوند */
     function bm_archive_norm($text) {
@@ -27,34 +72,59 @@ if (!function_exists('bm_archive_norm')) {
     }
 
     /**
-     * الگوهای عنوان پست: اولی الگوی فعلی ربات ($bot_title_template در bot/config.php، پیش‌فرض
-     * «دانلود آهنگ {song} از {artist}»)، بقیه الگوهای قدیمی ($bot_title_legacy) که پست‌های قبلی سایت با آن ساخته شده‌اند
+     * الگوهای عنوان پست یک نوع
+     *   music : اولی الگوی فعلی ربات ($bot_title_template در bot/config.php، پیش‌فرض «دانلود آهنگ {song} از {artist}»)،
+     *           بقیه الگوهای قدیمی ($bot_title_legacy) که پست‌های قبلی سایت با آن ساخته شده‌اند
+     *   video / album : الگوی همان نوع در postsaz/config.php (title + title_legacy؛ همان قاعده‌ی ps_title_templates:
+     *           پیش‌فرض «دانلود {label} {song} از {artist}» و قدیمی «دانلود {label} {artist} {song}») — {label} همین‌جا پر می‌شود
      */
-    function bm_archive_title_templates() {
-        $current = isset($GLOBALS['bot_title_template']) ? trim((string) $GLOBALS['bot_title_template']) : '';
-        if ($current === '' || strpos($current, '{song}') === false) {
-            $current = 'دانلود آهنگ {song} از {artist}';
+    function bm_archive_title_templates($type = 'music') {
+        $type = bm_archive_type($type);
+        if ($type === 'music') {
+            $current = isset($GLOBALS['bot_title_template']) ? trim((string) $GLOBALS['bot_title_template']) : '';
+            if ($current === '' || strpos($current, '{song}') === false) {
+                $current = 'دانلود آهنگ {song} از {artist}';
+            }
+            $legacy = isset($GLOBALS['bot_title_legacy']) ? array_values((array) $GLOBALS['bot_title_legacy']) : ['دانلود آهنگ {artist} {song}'];
+            return array_merge([$current], $legacy);
         }
-        $legacy = isset($GLOBALS['bot_title_legacy']) ? array_values((array) $GLOBALS['bot_title_legacy']) : ['دانلود آهنگ {artist} {song}'];
-        return array_merge([$current], $legacy);
+        $types  = bm_archive_types();
+        $key    = $types[$type]['postsaz'];
+        $config = isset($GLOBALS['postsaz']['types'][$key]) && is_array($GLOBALS['postsaz']['types'][$key]) ? $GLOBALS['postsaz']['types'][$key] : [];
+        $label  = !empty($config['label']) ? (string) $config['label'] : $types[$type]['label'];
+        $current = !empty($config['title']) ? (string) $config['title'] : 'دانلود {label} {song} از {artist}';
+        $legacy  = isset($config['title_legacy']) ? array_values((array) $config['title_legacy']) : ['دانلود {label} {artist} {song}'];
+        $out = [];
+        foreach (array_merge([$current], $legacy) as $template) {
+            $template = trim(str_replace('{label}', $label, (string) $template));
+            if ($template !== '' && !in_array($template, $out, true)) {
+                $out[] = $template;
+            }
+        }
+        return $out;
     }
 
-    /** پر کردن الگوی عنوان (مثل bm_fill_title در اسکریپت ربات) */
-    function bm_archive_fill_title($template, $artist, $song) {
-        $title = strtr((string) $template, ['{artist}' => (string) $artist, '{song}' => (string) $song]);
+    /** پر کردن الگوی عنوان (مثل bm_fill_title در اسکریپت ربات / ps_fill_template در پست‌ساز) */
+    function bm_archive_fill_title($template, $artist, $song, $artist_en = '', $song_en = '') {
+        $title = strtr((string) $template, [
+            '{artist}'    => (string) $artist,
+            '{song}'      => (string) $song,
+            '{artist_en}' => (string) $artist_en,
+            '{song_en}'   => (string) $song_en,
+        ]);
         return trim((string) preg_replace('/\s+/u', ' ', $title));
     }
 
-    /** عنوان پستی که ربات برای این آهنگ می‌سازد (مثل بخش 4 اسکریپت ربات) */
-    function bm_archive_title($artist, $song) {
-        $templates = bm_archive_title_templates();
+    /** عنوان پستی که ربات/پست‌ساز برای این مورد می‌سازد (مثل بخش 4 اسکریپت ربات / ps_names) */
+    function bm_archive_title($artist, $song, $type = 'music') {
+        $templates = bm_archive_title_templates($type);
         return bm_archive_fill_title($templates[0], $artist, $song);
     }
 
-    /** همه‌ی عنوان‌های ممکن این آهنگ (الگوی فعلی + قدیمی) برای پیدا کردن پست‌های هم‌عنوان */
-    function bm_archive_title_variants($artist, $song) {
+    /** همه‌ی عنوان‌های ممکن این مورد (الگوی فعلی + قدیمی) برای پیدا کردن پست‌های هم‌عنوان */
+    function bm_archive_title_variants($artist, $song, $type = 'music') {
         $titles = [];
-        foreach (bm_archive_title_templates() as $template) {
+        foreach (bm_archive_title_templates($type) as $template) {
             $title = bm_archive_fill_title($template, $artist, $song);
             if ($title !== '' && !in_array($title, $titles, true)) {
                 $titles[] = $title;
@@ -64,13 +134,14 @@ if (!function_exists('bm_archive_norm')) {
     }
 
     /**
-     * فهرست آهنگ‌ها از HTML صفحه‌ی هنرمند در سایت مبدأ
-     * خروجی: آرایه‌ای از ['url', 'artist', 'song', 'title', 'titles'] از قدیمی‌ترین به جدیدترین
-     * (title = عنوانی که ربات می‌سازد؛ titles = همان + عنوان‌های الگوی قدیمی برای مقایسه با پست‌های موجود)
+     * فهرست آهنگ‌ها (یا موزیک ویدیوها / آلبوم‌ها — $type) از HTML صفحه‌ی هنرمند در سایت مبدأ
+     * خروجی: آرایه‌ای از ['url', 'artist', 'song', 'title', 'titles', 'type'] از قدیمی‌ترین به جدیدترین
+     * (title = عنوانی که ربات/پست‌ساز می‌سازد؛ titles = همان + عنوان‌های الگوی قدیمی برای مقایسه با پست‌های موجود)
      * (سایت مبدأ جدیدترین را اول نشان می‌دهد؛ «ارسال همه» باید از قدیمی‌ترین شروع کند)
      */
-    function bm_archive_parse_listing($html, $base_url = '') {
+    function bm_archive_parse_listing($html, $base_url = '', $type = 'music') {
         $items = [];
+        $type  = bm_archive_type($type);
         if (!is_string($html) || $html === '') {
             return $items;
         }
@@ -97,12 +168,14 @@ if (!function_exists('bm_archive_norm')) {
                 'url'    => $url,
                 'artist' => $artist,
                 'song'   => $song,
-                'title'  => bm_archive_title($artist, $song),
-                'titles' => bm_archive_title_variants($artist, $song),
+                'title'  => bm_archive_title($artist, $song, $type),
+                'titles' => bm_archive_title_variants($artist, $song, $type),
+                'type'   => $type,
             ];
         }
 
         // ساختار جدید (Next.js، آذر ۱۴۰۵): لینک‌های /{id}/{slug} با «<strong>آهنگ</strong> خواننده» — bot/source.php
+        // (صفحه‌های /videos و /albums هنرمند همین ساختار را دارند)
         if (empty($items) && function_exists('bm_source_artist_listing')) {
             foreach (bm_source_artist_listing($html, $base_url) as $row) {
                 $artist = bm_archive_norm($row['artist']);
@@ -114,8 +187,9 @@ if (!function_exists('bm_archive_norm')) {
                     'url'    => $row['url'],
                     'artist' => $artist,
                     'song'   => $song,
-                    'title'  => bm_archive_title($artist, $song),
-                    'titles' => bm_archive_title_variants($artist, $song),
+                    'title'  => bm_archive_title($artist, $song, $type),
+                    'titles' => bm_archive_title_variants($artist, $song, $type),
+                    'type'   => $type,
                 ];
             }
         }
@@ -174,7 +248,7 @@ if (!function_exists('bm_archive_norm')) {
         $title_keys = [];
         foreach ($items as $i => $item) {
             if (empty($item['titles']) || !is_array($item['titles'])) {
-                $items[$i]['titles'] = !empty($item['title']) ? [$item['title']] : bm_archive_title_variants($item['artist'], $item['song']);
+                $items[$i]['titles'] = !empty($item['title']) ? [$item['title']] : bm_archive_title_variants($item['artist'], $item['song'], isset($item['type']) ? $item['type'] : 'music');
             }
             foreach ($items[$i]['titles'] as $title) {
                 $title_keys[bm_archive_title_key($title)] = true;

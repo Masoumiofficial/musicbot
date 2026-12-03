@@ -1,12 +1,14 @@
 <?php
 /**
- * واسط آرشیو هنرمندان ← ربات (manual.php)
- * ورودی (POST): p = لینک آهنگ در سایت مبدأ، artist، song، same_title (1 = اگر عنوان تکراری بود با شماره ثبت شود)
+ * واسط آرشیو هنرمندان ← ربات (manual.php) / پست‌ساز (موزیک ویدیو و آلبوم)
+ * ورودی (POST): p = لینک صفحه در سایت مبدأ، artist، song، same_title (1 = اگر عنوان تکراری بود با شماره ثبت شود)،
+ *               type = music (پیش‌فرض؛ ارسال به bot/manual.php) | video | album (ساخت پست با موتور پست‌ساز در همین درخواست — core/media.php)،
+ *               artist_en = نام انگلیسی خواننده (از نامک جستجو؛ پشتیبان نام فایل مبدأ برای ویدیو/آلبوم)
  * خروجی: JSON
  *   status  : ok (پست ساخته شد) | exists (قبلاً ثبت شده — همان لینک یا همان عنوان) | error (ثبت نشد)
- *   reason  : created | source | title | api | insert | auth | http | curl | input | unknown
+ *   reason  : created | source | title | api | insert | auth | http | curl | input | unknown | kind | nofile | names | tracks | engine | config | setup | fatal
  *   message : توضیح کوتاه فارسی برای نمایش در ردیف
- *   post_id, link, title, note, html (گزارش کامل ربات برای پنل نتیجه)
+ *   post_id, link, title, note, html (گزارش کامل ربات/پست‌ساز برای پنل نتیجه)، warning (پست ساخته شد ولی فایل‌ها نرسید)
  * کد HTTP همیشه 200 است تا جاوااسکریپت وضعیت را از status بخواند (نه از کد HTTP).
  */
 
@@ -24,6 +26,7 @@ require_once __DIR__ . '/archive.php';
 bm_require_auth();
 
 set_time_limit(0);
+ignore_user_abort(true); // بستن تب وسط کار، پست نیمه‌کاره نگذارد
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
 
@@ -48,10 +51,51 @@ function bm_archive_json($status, $reason, $message, array $extra = []) {
 $p          = trim((string) ($_POST['p'] ?? ''));
 $artist     = trim((string) ($_POST['artist'] ?? ''));
 $song       = trim((string) ($_POST['song'] ?? ''));
+$artist_en  = trim((string) ($_POST['artist_en'] ?? ''));
 $same_title = (!empty($_POST['same_title']) && $_POST['same_title'] !== '0') ? '1' : '0';
+$type       = bm_archive_type(isset($_POST['type']) ? (string) $_POST['type'] : 'music');
 
 if ($p === '' || !filter_var($p, FILTER_VALIDATE_URL)) {
     bm_archive_json('error', 'input', 'لینک مبدأ معتبر نیست.');
+}
+
+/* -------------------------------------------------------
+ |  موزیک ویدیو / آلبوم: ربات فقط تک‌آهنگ می‌سازد؛ این‌ها با موتور پست‌ساز (postsaz/engine.php) در همین درخواست ساخته می‌شوند
+ |  (وردپرس + postsaz/config.php + engine.php بارگذاری می‌شود — همان کاری که postsaz/submit.php می‌کند، بدون فرم)
+ * ------------------------------------------------------ */
+if ($type !== 'music') {
+    $bm_root    = dirname(__DIR__, 2);
+    $bm_wp_load = is_file($bm_root . '/wp-load.php')
+        ? $bm_root . '/wp-load.php'
+        : rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\') . '/wp-load.php';
+    $bm_postsaz = is_dir($bm_root . '/postsaz') ? $bm_root . '/postsaz' : rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\') . '/postsaz';
+    if (!is_file($bm_wp_load)) {
+        bm_archive_json('error', 'setup', 'wp-load.php پیدا نشد؛ پوشه‌ی archive باید کنار wp-load.php سایت باشد.');
+    }
+    if (!is_file($bm_postsaz . '/engine.php') || !is_file($bm_postsaz . '/config.php')) {
+        bm_archive_json('error', 'setup', 'پوشه‌ی postsaz (پست‌ساز) کنار پوشه‌ی archive پیدا نشد؛ موزیک ویدیو و آلبوم با موتور پست‌ساز ثبت می‌شوند.');
+    }
+
+    ob_start(); // هر خروجی ناخواسته‌ی وردپرس/افزونه‌ها نباید JSON را خراب کند
+    require_once $bm_postsaz . '/config.php';
+    require_once $bm_wp_load;
+    require_once $bm_postsaz . '/engine.php'; // + bot/script.php در حالت «فقط توابع» (source.php، terms.php، …)
+    require_once __DIR__ . '/media.php';
+
+    try {
+        $result = bm_archive_media_import($type, $p, ['artist' => $artist, 'song' => $song, 'artist_en' => $artist_en], $same_title === '1');
+    } catch (Throwable $e) {
+        $result = bm_archive_media_result('error', 'fatal', 'خطای اجرا: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')');
+    }
+    $stray = trim((string) ob_get_clean());
+    if ($stray !== '' && $result['status'] === 'error' && $result['html'] === '') {
+        // خطای PHP چاپ‌شده (notice/warning) کنار پیام، برای عیب‌یابی
+        $result['note'] = trim($result['note'] . ' ' . mb_substr(preg_replace('/\s+/u', ' ', strip_tags($stray)), 0, 300));
+    }
+    if ($result['title'] === '' && ($artist !== '' || $song !== '')) {
+        $result['title'] = bm_archive_title($artist, $song, $type);
+    }
+    bm_archive_json($result['status'], $result['reason'], $result['message'], $result);
 }
 
 // آدرس manual.php: از $urlsite در config.php ربات، و اگر خالی بود (خودکار) از همین درخواست (همان سایت) — بدون دامنه‌ی ثابت

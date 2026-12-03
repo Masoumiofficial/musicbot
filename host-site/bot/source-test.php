@@ -2,6 +2,7 @@
 /**
  * آزمایش خواندن سایت مبدأ — بدون ساختن پست
  *   bot/source-test.php?url=لینک-صفحه‌ی-آهنگ   → آنچه ربات از صفحه می‌خواند (نام‌ها، کاور، لینک‌های 320/128، عوامل، متن ترانه، نوع صفحه)
+ *                                              برای صفحه‌ی موزیک ویدیو: لینک کیفیت‌های 1080/720/480؛ برای آلبوم: فهرست قطعه‌ها (آرشیو هنرمندان → پست‌ساز)
  *   bot/source-test.php?url=…&mode=api          → همان لینک با API قدیمی (مقایسه)
  *   bot/source-test.php?feed=1                  → فهرست آیتم‌های جدید که auto.php می‌بیند ($bot_feed_urls در config.php)
  * با یوزر/رمز پنل ربات باز می‌شود.
@@ -116,7 +117,36 @@ if ($st_url !== '') {
             }
             $has_file = trim((string) ($r['music320'] ?? '')) !== '' || trim((string) ($r['music128'] ?? '')) !== '';
             if ($kind !== '' && $kind !== 'music') {
-                echo '<p class="bad">نوع صفحه: ' . st_h(bm_source_kind_label($kind)) . ' — ربات این صفحه را رد می‌کند (فقط تک‌آهنگ).</p>';
+                echo '<p class="bad">نوع صفحه: ' . st_h(bm_source_kind_label($kind)) . ' — ربات این صفحه را رد می‌کند (فقط تک‌آهنگ)؛ موزیک ویدیو و آلبوم را از آرشیو هنرمندان (تب «موزیک ویدیوها» / «آلبوم‌ها») یا پست‌ساز بفرستید.</p>';
+                // آنچه آرشیو هنرمندان برای ویدیو/آلبوم از همین صفحه می‌خواند (archive/core/media.php)
+                $st_page = bm_source_http_get($st_url, 40);
+                if ($st_page['body'] !== '' && $st_page['code'] < 400) {
+                    $st_body = bm_source_body($st_page['body']);
+                    if ($kind === 'video') {
+                        $st_videos = bm_source_video_links($st_body, $st_url);
+                        $st_names  = bm_source_names_from_video(!empty($st_videos) ? reset($st_videos) : '');
+                        echo '<h2>موزیک ویدیو (آرشیو هنرمندان → پست‌ساز)</h2><table>';
+                        foreach (['1080', '720', '480'] as $q) {
+                            echo st_row("ویدیو {$q}p", isset($st_videos[$q]) ? $st_videos[$q] : '', true);
+                        }
+                        echo st_row('Artist (en) از نام فایل', $st_names['artist_en']);
+                        echo st_row('Song (en) از نام فایل', $st_names['song_en']);
+                        echo '</table>';
+                        echo empty($st_videos) ? '<p class="bad">لینک کیفیت ویدیو پیدا نشد — آرشیو این ویدیو را ثبت نمی‌کند.</p>' : '<p class="ok">' . count($st_videos) . ' کیفیت پیدا شد — قابل ثبت از تب «موزیک ویدیوها»ی آرشیو.</p>';
+                    } elseif ($kind === 'album') {
+                        $st_tracks = bm_source_album_tracks($st_page['body'], $st_url, $st_url);
+                        echo '<h2>قطعه‌های آلبوم (آرشیو هنرمندان → پست‌ساز)</h2>';
+                        if (empty($st_tracks)) {
+                            echo '<p class="bad">بخش «ترک‌های آلبوم» یا لینک قطعه‌ها پیدا نشد — اگر این صفحه‌ی خود آلبوم است، آرشیو آن را ثبت نمی‌کند (اگر صفحه‌ی یک قطعه از آلبوم است طبیعی است).</p>';
+                        } else {
+                            echo '<p class="ok">' . count($st_tracks) . ' قطعه پیدا شد — لینک 320/128 هر قطعه از صفحه‌ی خودش خوانده می‌شود (روی هر کدام کلیک کنید).</p><ol>';
+                            foreach ($st_tracks as $track) {
+                                echo '<li><a href="?url=' . rawurlencode($track['url']) . '">' . st_h($track['song'] !== '' ? $track['song'] : $track['url']) . '</a> <span class="note">' . st_h($track['url']) . '</span></li>';
+                            }
+                            echo '</ol>';
+                        }
+                    }
+                }
             } elseif (!$has_file) {
                 echo '<p class="bad">لینک فایل آهنگ پیدا نشد — ربات پست نمی‌سازد.</p>';
             } else {
