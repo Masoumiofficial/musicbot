@@ -6,7 +6,7 @@
  *  - خواندن نتیجه‌ی واقعی manual.php (نشانگر BM_RESULT که ربات در خروجی می‌گذارد)
  *
  * نوع آرشیو ($type): music (تک‌آهنگ؛ ارسال با ربات bot/manual.php) | video (موزیک ویدیو) | album (آلبوم)
- * — ویدیو و آلبوم با موتور پست‌ساز ثبت می‌شوند (core/media.php) و عنوانشان از الگوی همان نوع در postsaz/config.php است.
+ * — ویدیو و آلبوم با موتور پست‌ساز ثبت می‌شوند (bot/media.php) و عنوانشان از الگوی همان نوع در postsaz/config.php است.
  *
  * این فایل بدون وردپرس هم قابل include است؛ فقط bm_archive_classify_items به $wpdb نیاز دارد.
  */

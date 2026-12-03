@@ -1,19 +1,21 @@
 <?php
 /**
- * آرشیو هنرمندان — ثبت موزیک ویدیو و آلبوم از صفحه‌ی سایت مبدأ با موتور پست‌ساز (postsaz/engine.php)
+ * ثبت موزیک ویدیو و آلبوم از صفحه‌ی سایت مبدأ با موتور پست‌ساز (postsaz/engine.php)
+ * — مشترک بین «آرشیو هنرمندان» (تب‌های موزیک ویدیوها و آلبوم‌ها؛ archive/core/script.php) و «ارسال خودکار» (bot/auto.php)
  *
- * ربات (bot/script.php) فقط تک‌آهنگ ثبت می‌کند؛ این فایل برای تب‌های «موزیک ویدیوها» و «آلبوم‌ها»ی آرشیو:
+ * script.php ربات فقط تک‌آهنگ ثبت می‌کند؛ این فایل برای ویدیو و آلبوم:
  *   ۱) صفحه‌ی مبدأ را می‌خواند (bot/source.php): نام‌ها، کاور، تاریخ انتشار، ژانر/حال‌وهوا/عوامل
  *   ۲) ویدیو: لینک کیفیت‌های 1080/720/480 — آلبوم: فهرست قطعه‌ها از صفحه‌ی آلبوم و لینک 320/128 هر قطعه از صفحه‌ی خودش
  *   ۳) همان فیلدهای فرم پست‌ساز را پر می‌کند و ps_run('video' | 'album') را صدا می‌زند (عنوان، دسته، ACF، متاها، کاور،
  *      انتقال فایل‌ها به هاست دانلود با hostdl/video.php و hostdl/album.php — همه مثل ثبت دستی در پست‌ساز)
- *   ۴) مثل ربات، متای _bm_source_url را روی پست می‌گذارد (وضعیت «ثبت شده» در آرشیو) و ترم‌های ژانر/حال‌وهوا/عوامل را می‌سازد
+ *   ۴) مثل ربات، متای _bm_source_url را روی پست می‌گذارد (وضعیت «ثبت شده» در آرشیو؛ تشخیص تکراری در ارسال خودکار)
+ *      و ترم‌های ژانر/حال‌وهوا/عوامل را می‌سازد
  *
- * پیش‌نیاز (core/script.php این‌ها را بارگذاری می‌کند): bot/config.php، postsaz/config.php، wp-load.php،
- * postsaz/engine.php (که bot/script.php را در حالت «فقط توابع» می‌آورد)
+ * پیش‌نیاز (فایل صدازننده این‌ها را بارگذاری می‌کند): bot/config.php، postsaz/config.php، wp-load.php،
+ * postsaz/engine.php (که bot/script.php را در حالت «فقط توابع» می‌آورد) — bm_media_load() همین کار را می‌کند
  *
  * خروجی همه‌ی توابع ورودی: آرایه‌ی نتیجه مثل JSON مسیر تک‌آهنگ
- *   status: ok | exists | error — reason: created | source | title | kind | nofile | names | tracks | engine | config | input | fatal
+ *   status: ok | exists | error — reason: created | source | title | kind | nofile | names | tracks | engine | config | input | setup | fatal
  */
 
 if (!defined('ABSPATH')) {
@@ -21,7 +23,7 @@ if (!defined('ABSPATH')) {
 }
 
 /** آرایه‌ی نتیجه با کلیدهای ثابت (همان ساختار JSON مسیر تک‌آهنگ + warning) */
-function bm_archive_media_result($status, $reason, $message, array $extra = []) {
+function bm_media_result($status, $reason, $message, array $extra = []) {
     $data = array_merge([
         'status'  => $status,
         'reason'  => $reason,
@@ -39,8 +41,26 @@ function bm_archive_media_result($status, $reason, $message, array $extra = []) 
     return $data;
 }
 
+/**
+ * پوشه‌ی پست‌ساز (postsaz/config.php + engine.php): کنار پوشه‌ی bot یا در ریشه‌ی سایت؛ '' = نصب نیست
+ * صدازننده باید (بعد از wp-load.php) این دو را در سطح بالای فایل require کند تا $postsaz سراسری بماند:
+ *   require_once $dir . '/config.php';  require_once $dir . '/engine.php';
+ */
+function bm_media_postsaz_dir() {
+    $candidates = [dirname(__DIR__) . '/postsaz'];
+    if (!empty($_SERVER['DOCUMENT_ROOT'])) {
+        $candidates[] = rtrim((string) $_SERVER['DOCUMENT_ROOT'], '/\\') . '/postsaz';
+    }
+    foreach ($candidates as $dir) {
+        if (is_file($dir . '/engine.php') && is_file($dir . '/config.php')) {
+            return $dir;
+        }
+    }
+    return '';
+}
+
 /** نامک لاتین یک نام انگلیسی: «Farzad Farzin» → farzad-farzin */
-function bm_archive_media_slugify($text) {
+function bm_media_slugify($text) {
     $slug = strtolower(trim((string) preg_replace('/[^A-Za-z0-9]+/', '-', (string) $text), '-'));
     return $slug;
 }
@@ -49,7 +69,7 @@ function bm_archive_media_slugify($text) {
  * نام انگلیسی اثر از نامک لینک مبدأ: «/114816049/farzad-farzin-gel-gel-video» (نامک خواننده farzad-farzin) → «Gel Gel»
  * پسوندهای -video / -clip / -teaser / -tizer(-album) و شماره‌ی تمایز «-2» حذف می‌شوند (اگر چیزی باقی بماند)
  */
-function bm_archive_media_slug_name($url, $artist_slug = '') {
+function bm_media_slug_name($url, $artist_slug = '') {
     $slug = strtolower(bm_source_last_segment($url));
     if ($slug === '') {
         return '';
@@ -71,7 +91,7 @@ function bm_archive_media_slug_name($url, $artist_slug = '') {
  * با «ثبت با شماره»، «(2)» / «(3)» … به نام اثر اضافه می‌شود تا عنوان یکتا شود (نام انگلیسی هم شماره می‌گیرد)
  * خروجی: ['exists' => post_id|0, 'song', 'song_en', 'title', 'note']
  */
-function bm_archive_media_duplicate(array $type_cfg, $artist, $song, $artist_en, $song_en, $same_title) {
+function bm_media_duplicate(array $type_cfg, $artist, $song, $artist_en, $song_en, $same_title) {
     $names = ps_names($type_cfg, $artist, $song, $artist_en, $song_en);
     $out   = ['exists' => 0, 'song' => $song, 'song_en' => $song_en, 'title' => $names['title'], 'note' => ''];
     $dup   = ps_duplicate_post_id($names['titles']); // عنوان فعلی + عنوان‌های الگوی قدیمی
@@ -94,13 +114,13 @@ function bm_archive_media_duplicate(array $type_cfg, $artist, $song, $artist_en,
 }
 
 /** فیلدهای فرم پست‌ساز به‌جای $_POST (ps_in با wp_unslash می‌خواند، پس اسلش‌گذاری می‌شود) */
-function bm_archive_media_set_post(array $fields) {
+function bm_media_set_post(array $fields) {
     $_POST  = wp_slash($fields);
     $_FILES = [];
 }
 
 /** گزارش پست‌ساز به HTML فشرده برای پنل نتیجه‌ی آرشیو */
-function bm_archive_media_report_html(array $report) {
+function bm_media_report_html(array $report) {
     $h   = function ($text) {
         return esc_html((string) $text);
     };
@@ -127,7 +147,7 @@ function bm_archive_media_report_html(array $report) {
 }
 
 /** مقدار آخرین سطر گزارش با این برچسب: ['value', 'status'] یا null */
-function bm_archive_media_report_row(array $report, $label) {
+function bm_media_report_row(array $report, $label) {
     $found = null;
     foreach ((array) $report['rows'] as $row) {
         if (isset($row['label']) && $row['label'] === $label) {
@@ -144,20 +164,20 @@ function bm_archive_media_report_row(array $report, $label) {
  *            نام‌های فارسی فهرست (همان‌هایی که وضعیت و عنوان در آرشیو با آن‌ها حساب شده) بر نام‌های صفحه مقدم‌اند
  *   $same_title : true = اگر عنوان تکراری بود با شماره ثبت شود
  */
-function bm_archive_media_import($type, $url, array $hints, $same_title) {
+function bm_media_import($type, $url, array $hints, $same_title) {
     $type = (string) $type;
     if (!in_array($type, ['video', 'album'], true)) {
-        return bm_archive_media_result('error', 'input', 'نوع نامعتبر است (video یا album).');
+        return bm_media_result('error', 'input', 'نوع نامعتبر است (video یا album).');
     }
     $type_cfg = ps_module_type($type);
     if (!$type_cfg) {
-        return bm_archive_media_result('error', 'config', 'نوع «' . ($type === 'video' ? 'موزیک ویدیو' : 'آلبوم') . '» در postsaz/config.php تعریف نشده است.');
+        return bm_media_result('error', 'config', 'نوع «' . ($type === 'video' ? 'موزیک ویدیو' : 'آلبوم') . '» در postsaz/config.php تعریف نشده است.');
     }
 
     // همین لینک قبلاً ثبت شده (متای _bm_source_url) → مثل ربات همیشه رد می‌شود
     $source_exists = bm_post_id_by_source_url($url);
     if ($source_exists) {
-        return bm_archive_media_result('exists', 'source', 'همین لینک قبلاً ثبت شده (ID ' . $source_exists . ')', [
+        return bm_media_result('exists', 'source', 'همین لینک قبلاً ثبت شده (ID ' . $source_exists . ')', [
             'post_id' => (int) $source_exists,
             'link'    => get_permalink($source_exists),
             'title'   => get_the_title($source_exists),
@@ -166,7 +186,7 @@ function bm_archive_media_import($type, $url, array $hints, $same_title) {
 
     $response = bm_source_http_get($url, 40);
     if ($response['body'] === '' || $response['code'] >= 400) {
-        return bm_archive_media_result('error', 'source', 'صفحه‌ی مبدأ خوانده نشد (' . ($response['error'] !== '' ? 'cURL: ' . $response['error'] : 'HTTP ' . $response['code']) . ')');
+        return bm_media_result('error', 'source', 'صفحه‌ی مبدأ خوانده نشد (' . ($response['error'] !== '' ? 'cURL: ' . $response['error'] : 'HTTP ' . $response['code']) . ')');
     }
     $html   = $response['body'];
     $base   = $response['url'] !== '' ? $response['url'] : $url;
@@ -177,7 +197,7 @@ function bm_archive_media_import($type, $url, array $hints, $same_title) {
     $artist = bm_clean_text(!empty($hints['artist']) ? $hints['artist'] : (isset($page['artist']) ? $page['artist'] : ''));
     $song   = bm_clean_text(!empty($hints['song']) ? $hints['song'] : (isset($page['song']) ? $page['song'] : ''));
     if ($artist === '' || $song === '') {
-        return bm_archive_media_result('error', 'names', 'نام خواننده یا نام اثر از صفحه‌ی مبدأ به دست نیامد' . (!empty($parsed['error']) ? ' — ' . $parsed['error'] : ''));
+        return bm_media_result('error', 'names', 'نام خواننده یا نام اثر از صفحه‌ی مبدأ به دست نیامد' . (!empty($parsed['error']) ? ' — ' . $parsed['error'] : ''));
     }
 
     $ctx = [
@@ -194,27 +214,27 @@ function bm_archive_media_import($type, $url, array $hints, $same_title) {
         'artist_en'  => bm_clean_text(isset($hints['artist_en']) ? $hints['artist_en'] : ''),
         'same_title' => (bool) $same_title,
     ];
-    return $type === 'video' ? bm_archive_media_video($ctx) : bm_archive_media_album($ctx);
+    return $type === 'video' ? bm_media_video($ctx) : bm_media_album($ctx);
 }
 
 /* -------------------------------------------------------
  |  موزیک ویدیو
  * ------------------------------------------------------ */
 
-function bm_archive_media_video(array $ctx) {
+function bm_media_video(array $ctx) {
     $page   = $ctx['page'];
     $videos = bm_source_video_links($ctx['body'], $ctx['base']);
     if (empty($videos)) {
         $kind_note = ($ctx['kind'] !== '' && $ctx['kind'] !== 'video') ? ' (نوع صفحه: ' . bm_source_kind_label($ctx['kind']) . ')' : '';
-        return bm_archive_media_result('error', 'nofile', 'در صفحه‌ی مبدأ لینک فایل ویدیو (1080/720/480) پیدا نشد؛ پست ساخته نشد' . $kind_note
+        return bm_media_result('error', 'nofile', 'در صفحه‌ی مبدأ لینک فایل ویدیو (1080/720/480) پیدا نشد؛ پست ساخته نشد' . $kind_note
             . ' — bot/source-test.php?url=… را روی همین لینک باز کنید');
     }
 
     // نام‌های انگلیسی: نام فایل ویدیو «Artist - Song 1080.mp4» → نامک جستجو / صفحه → نامک لینک
     $from_file   = bm_source_names_from_video(reset($videos));
     $artist_en   = $from_file['artist_en'] !== '' ? $from_file['artist_en'] : (!empty($page['artist_en']) ? $page['artist_en'] : $ctx['artist_en']);
-    $artist_slug = bm_archive_media_slugify($artist_en);
-    $song_en     = $from_file['song_en'] !== '' ? $from_file['song_en'] : bm_archive_media_slug_name($ctx['url'], $artist_slug);
+    $artist_slug = bm_media_slugify($artist_en);
+    $song_en     = $from_file['song_en'] !== '' ? $from_file['song_en'] : bm_media_slug_name($ctx['url'], $artist_slug);
     if ($song_en === '' && !empty($page['song_en'])) {
         $song_en = $page['song_en'];
     }
@@ -222,12 +242,12 @@ function bm_archive_media_video(array $ctx) {
     $song_en   = bm_clean_text($song_en);
     $english   = ps_check_english($artist_en, $song_en);
     if ($english !== '') {
-        return bm_archive_media_result('error', 'names', 'نام انگلیسی خواننده/اثر از صفحه‌ی مبدأ به دست نیامد (' . $english . ')');
+        return bm_media_result('error', 'names', 'نام انگلیسی خواننده/اثر از صفحه‌ی مبدأ به دست نیامد (' . $english . ')');
     }
 
-    $dup = bm_archive_media_duplicate($ctx['type_cfg'], $ctx['artist'], $ctx['song'], $artist_en, $song_en, $ctx['same_title']);
+    $dup = bm_media_duplicate($ctx['type_cfg'], $ctx['artist'], $ctx['song'], $artist_en, $song_en, $ctx['same_title']);
     if ($dup['exists']) {
-        return bm_archive_media_result('exists', 'title', 'پستی با همین عنوان هست (ID ' . $dup['exists'] . ': ' . get_the_title($dup['exists']) . ')', [
+        return bm_media_result('exists', 'title', 'پستی با همین عنوان هست (ID ' . $dup['exists'] . ': ' . get_the_title($dup['exists']) . ')', [
             'post_id' => (int) $dup['exists'],
             'link'    => get_permalink($dup['exists']),
             'title'   => $dup['title'],
@@ -255,7 +275,7 @@ function bm_archive_media_video(array $ctx) {
     foreach ($videos as $quality => $link) {
         $fields["video{$quality}_url"] = $link;
     }
-    bm_archive_media_set_post($fields);
+    bm_media_set_post($fields);
 
     $report = ps_run('video');
     $notes  = [];
@@ -265,24 +285,24 @@ function bm_archive_media_video(array $ctx) {
     if ($dup['note'] !== '') {
         $notes[] = $dup['note'];
     }
-    return bm_archive_media_finish($ctx, $report, $notes);
+    return bm_media_finish($ctx, $report, $notes);
 }
 
 /* -------------------------------------------------------
  |  آلبوم
  * ------------------------------------------------------ */
 
-function bm_archive_media_album(array $ctx) {
+function bm_media_album(array $ctx) {
     $page   = $ctx['page'];
     $listed = bm_source_album_tracks($ctx['html'], $ctx['base'], $ctx['url']);
     if (empty($listed)) {
         $kind_note = ($ctx['kind'] !== '' && $ctx['kind'] !== 'album') ? ' (نوع صفحه: ' . bm_source_kind_label($ctx['kind']) . ')' : '';
-        return bm_archive_media_result('error', 'tracks', 'بخش «ترک‌های آلبوم» یا لینک قطعه‌ها در صفحه‌ی آلبوم پیدا نشد؛ پست ساخته نشد' . $kind_note
+        return bm_media_result('error', 'tracks', 'بخش «ترک‌های آلبوم» یا لینک قطعه‌ها در صفحه‌ی آلبوم پیدا نشد؛ پست ساخته نشد' . $kind_note
             . ' — bot/source-test.php?url=… را روی همین لینک باز کنید');
     }
 
     $max         = max(1, (int) ps_cfg('album.max_tracks', 30));
-    $artist_slug = bm_archive_media_slugify($ctx['artist_en']);
+    $artist_slug = bm_media_slugify($ctx['artist_en']);
     $tracks      = [];
     $missing     = [];
     $artist_en   = '';
@@ -306,7 +326,7 @@ function bm_archive_media_album(array $ctx) {
         $named = bm_source_track_name_en($file['song_en']);
         $en    = $named['name'];
         if ($en === '' || !preg_match('/[A-Za-z]/', $en)) {
-            $en = bm_archive_media_slug_name($row['url'], $artist_slug !== '' ? $artist_slug : bm_archive_media_slugify($file['artist_en']));
+            $en = bm_media_slug_name($row['url'], $artist_slug !== '' ? $artist_slug : bm_media_slugify($file['artist_en']));
         }
         if ($artist_en === '' && $file['artist_en'] !== '') {
             $artist_en = $file['artist_en'];
@@ -330,7 +350,7 @@ function bm_archive_media_album(array $ctx) {
         ];
     }
     if (empty($tracks)) {
-        return bm_archive_media_result('error', 'nofile', 'هیچ‌کدام از ' . count($listed) . ' قطعه‌ی آلبوم لینک فایل (320/128) نداشت؛ پست ساخته نشد'
+        return bm_media_result('error', 'nofile', 'هیچ‌کدام از ' . count($listed) . ' قطعه‌ی آلبوم لینک فایل (320/128) نداشت؛ پست ساخته نشد'
             . (!empty($missing) ? ' — ' . implode('؛ ', array_slice($missing, 0, 5)) : ''));
     }
     // ترتیب قطعه‌ها: شماره‌ی داخل نام فایل («Artist - 04 - Track») اگر برای همه هست و تکراری نیست؛ وگرنه ترتیب صفحه
@@ -345,7 +365,7 @@ function bm_archive_media_album(array $ctx) {
         $artist_en = !empty($page['artist_en']) ? $page['artist_en'] : $ctx['artist_en'];
     }
     if ($album_en === '') {
-        $album_en = bm_archive_media_slug_name($ctx['url'], bm_archive_media_slugify($artist_en));
+        $album_en = bm_media_slug_name($ctx['url'], bm_media_slugify($artist_en));
         if ($album_en === '' && !empty($page['song_en'])) {
             $album_en = $page['song_en'];
         }
@@ -354,12 +374,12 @@ function bm_archive_media_album(array $ctx) {
     $album_en  = bm_clean_text($album_en);
     $english   = ps_check_english($artist_en, $album_en);
     if ($english !== '') {
-        return bm_archive_media_result('error', 'names', 'نام انگلیسی خواننده/آلبوم از صفحه‌ی مبدأ به دست نیامد (' . $english . ')');
+        return bm_media_result('error', 'names', 'نام انگلیسی خواننده/آلبوم از صفحه‌ی مبدأ به دست نیامد (' . $english . ')');
     }
 
-    $dup = bm_archive_media_duplicate($ctx['type_cfg'], $ctx['artist'], $ctx['song'], $artist_en, $album_en, $ctx['same_title']);
+    $dup = bm_media_duplicate($ctx['type_cfg'], $ctx['artist'], $ctx['song'], $artist_en, $album_en, $ctx['same_title']);
     if ($dup['exists']) {
-        return bm_archive_media_result('exists', 'title', 'پستی با همین عنوان هست (ID ' . $dup['exists'] . ': ' . get_the_title($dup['exists']) . ')', [
+        return bm_media_result('exists', 'title', 'پستی با همین عنوان هست (ID ' . $dup['exists'] . ': ' . get_the_title($dup['exists']) . ')', [
             'post_id' => (int) $dup['exists'],
             'link'    => get_permalink($dup['exists']),
             'title'   => $dup['title'],
@@ -383,7 +403,7 @@ function bm_archive_media_album(array $ctx) {
         'track_128'    => array_column($tracks, '128'),
         // make_zip داده نمی‌شود → تنظیم album.zip در postsaz/config.php
     ];
-    bm_archive_media_set_post($fields);
+    bm_media_set_post($fields);
 
     $report = ps_run('album');
     if (!empty($report['post_id'])) {
@@ -402,7 +422,7 @@ function bm_archive_media_album(array $ctx) {
     if ($dup['note'] !== '') {
         $notes[] = $dup['note'];
     }
-    return bm_archive_media_finish($ctx, $report, $notes);
+    return bm_media_finish($ctx, $report, $notes);
 }
 
 /* -------------------------------------------------------
@@ -414,20 +434,20 @@ function bm_archive_media_album(array $ctx) {
  *   پست ساخته شد: متای _bm_source_url (مثل ربات)، ترم‌های ژانر/حال‌وهوا/عوامل، متای genre/mood؛
  *   اگر فایل‌ها به هاست دانلود نرسید پست پیش‌نویس مانده (ps_finish) → warning مثل مسیر تک‌آهنگ
  */
-function bm_archive_media_finish(array $ctx, array $report, array $notes) {
+function bm_media_finish(array $ctx, array $report, array $notes) {
     $post_id = !empty($report['post_id']) ? (int) $report['post_id'] : 0;
     if (!$post_id) {
         $message = !empty($report['errors']) ? implode('؛ ', array_map('strval', (array) $report['errors'])) : 'پست ساخته نشد';
         if (preg_match('/پستی با همین عنوان وجود دارد \(ID (\d+)/u', $message, $m)) {
             // بین بررسی ما و موتور، پستی با همین عنوان ساخته شده
-            return bm_archive_media_result('exists', 'title', 'پستی با همین عنوان هست (ID ' . $m[1] . ')', [
+            return bm_media_result('exists', 'title', 'پستی با همین عنوان هست (ID ' . $m[1] . ')', [
                 'post_id' => (int) $m[1],
                 'link'    => get_permalink((int) $m[1]),
                 'title'   => get_the_title((int) $m[1]),
-                'html'    => bm_archive_media_report_html($report),
+                'html'    => bm_media_report_html($report),
             ]);
         }
-        return bm_archive_media_result('error', 'engine', $message, ['html' => bm_archive_media_report_html($report)]);
+        return bm_media_result('error', 'engine', $message, ['html' => bm_media_report_html($report)]);
     }
 
     update_post_meta($post_id, '_bm_source_url', esc_url_raw($ctx['url']));
@@ -445,8 +465,8 @@ function bm_archive_media_finish(array $ctx, array $report, array $notes) {
         }
     }
 
-    $status_row = bm_archive_media_report_row($report, 'وضعیت');
-    $files_row  = bm_archive_media_report_row($report, 'انتقال فایل‌ها');
+    $status_row = bm_media_report_row($report, 'وضعیت');
+    $files_row  = bm_media_report_row($report, 'انتقال فایل‌ها');
     $published  = $status_row && strpos((string) $status_row['value'], 'منتشر شد') === 0;
     $files_ok   = $files_row ? ($files_row['status'] === 'ok') : $report['ok'];
 
@@ -467,12 +487,12 @@ function bm_archive_media_finish(array $ctx, array $report, array $notes) {
         }
     }
 
-    return bm_archive_media_result('ok', 'created', implode('؛ ', $parts), [
+    return bm_media_result('ok', 'created', implode('؛ ', $parts), [
         'post_id' => $post_id,
         'link'    => !empty($report['link']) ? (string) $report['link'] : get_permalink($post_id),
         'title'   => !empty($report['title']) ? (string) $report['title'] : get_the_title($post_id),
         'note'    => implode('؛ ', array_filter($notes)),
-        'html'    => bm_archive_media_report_html($report),
+        'html'    => bm_media_report_html($report),
         'warning' => $warning,
     ]);
 }

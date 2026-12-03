@@ -2,7 +2,7 @@
 /**
  * واسط آرشیو هنرمندان ← ربات (manual.php) / پست‌ساز (موزیک ویدیو و آلبوم)
  * ورودی (POST): p = لینک صفحه در سایت مبدأ، artist، song، same_title (1 = اگر عنوان تکراری بود با شماره ثبت شود)،
- *               type = music (پیش‌فرض؛ ارسال به bot/manual.php) | video | album (ساخت پست با موتور پست‌ساز در همین درخواست — core/media.php)،
+ *               type = music (پیش‌فرض؛ ارسال به bot/manual.php) | video | album (ساخت پست با موتور پست‌ساز در همین درخواست — bot/media.php)،
  *               artist_en = نام انگلیسی خواننده (از نامک جستجو؛ پشتیبان نام فایل مبدأ برای ویدیو/آلبوم)
  * خروجی: JSON
  *   status  : ok (پست ساخته شد) | exists (قبلاً ثبت شده — همان لینک یا همان عنوان) | error (ثبت نشد)
@@ -75,17 +75,20 @@ if ($type !== 'music') {
     if (!is_file($bm_postsaz . '/engine.php') || !is_file($bm_postsaz . '/config.php')) {
         bm_archive_json('error', 'setup', 'پوشه‌ی postsaz (پست‌ساز) کنار پوشه‌ی archive پیدا نشد؛ موزیک ویدیو و آلبوم با موتور پست‌ساز ثبت می‌شوند.');
     }
+    if (!is_file($bm_bot_dir . '/media.php')) {
+        bm_archive_json('error', 'setup', 'bot/media.php پیدا نشد؛ پوشه‌ی bot را کامل آپلود کنید (ثبت موزیک ویدیو و آلبوم در همان فایل است).');
+    }
 
     ob_start(); // هر خروجی ناخواسته‌ی وردپرس/افزونه‌ها نباید JSON را خراب کند
     require_once $bm_postsaz . '/config.php';
     require_once $bm_wp_load;
     require_once $bm_postsaz . '/engine.php'; // + bot/script.php در حالت «فقط توابع» (source.php، terms.php، …)
-    require_once __DIR__ . '/media.php';
+    require_once $bm_bot_dir . '/media.php';  // ثبت ویدیو/آلبوم با موتور پست‌ساز (مشترک با ارسال خودکار bot/auto.php)
 
     try {
-        $result = bm_archive_media_import($type, $p, ['artist' => $artist, 'song' => $song, 'artist_en' => $artist_en], $same_title === '1');
+        $result = bm_media_import($type, $p, ['artist' => $artist, 'song' => $song, 'artist_en' => $artist_en], $same_title === '1');
     } catch (Throwable $e) {
-        $result = bm_archive_media_result('error', 'fatal', 'خطای اجرا: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')');
+        $result = bm_media_result('error', 'fatal', 'خطای اجرا: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')');
     }
     $stray = trim((string) ob_get_clean());
     if ($stray !== '' && $result['status'] === 'error' && $result['html'] === '') {

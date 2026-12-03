@@ -34,6 +34,16 @@ $bot_dl_subdomain = "dl";
  |  $bot_source_artist_video_url / $bot_source_artist_album_url : همان برای تب‌های «موزیک ویدیوها» و «آلبوم‌ها»ی آرشیو
  |                   (خالی = از $bot_source_artist_url ساخته می‌شود: /musics → /videos و /albums)
  |  آزمایش: bot/source-test.php?url=لینک-آهنگ   و   bot/source-test.php?feed=1
+ |
+ |  ارسال خودکار موزیک ویدیو و آلبوم (auto.php) — نقشه‌ی سایت فقط تک‌آهنگ دارد؛ ویدیو/آلبوم از فهرست‌های عمومی سایت مبدأ خوانده
+ |  و با موتور پست‌ساز ثبت می‌شوند (bot/media.php + postsaz/engine.php؛ همان مسیر تب‌های ویدیو/آلبوم آرشیو هنرمندان).
+ |  پوشه‌ی postsaz باید کنار پوشه‌ی bot باشد؛ اگر نباشد این بخش خودبه‌خود خاموش است.
+ |  $bot_auto_video / $bot_auto_album : true (پیش‌فرض) = روشن؛ false = مثل قبل رد می‌شوند (skipped) و با پست‌ساز دستی می‌فرستید
+ |  $bot_auto_video_url / $bot_auto_album_url : صفحه‌ی فهرست «ویدیوها» و «آلبوم‌ها»ی سایت مبدأ (جدیدترین اول)
+ |  $bot_auto_media_items : چند آیتم اول هر فهرست بررسی شود (مثل ۳۰ آیتم اول نقشه‌ی سایت برای تک‌آهنگ)
+ |  $bot_auto_media_first : بار اولی که هر فهرست خوانده می‌شود فقط این تعداد آیتم اول آن ثبت شود و بقیه‌ی آیتم‌های آن لحظه «قدیمی»
+ |                   حساب شوند (0 = هیچ‌کدام؛ از آن به بعد فقط آیتم‌های تازه‌ی فهرست ثبت می‌شوند) — وگرنه ده‌ها آلبوم چندساله پست می‌شد
+ |  اولویت با تک‌آهنگ‌های جدید است؛ ویدیو/آلبوم وقتی ثبت می‌شود که تک‌آهنگ جدیدی در فهرست نباشد (هر اجرای کران یک آیتم).
  * ------------------------------------------------------ */
 $bot_feed_urls = [
     'https://www.mybia2music.com/new-sitemap.xml',
@@ -43,6 +53,12 @@ $bot_source_parser           = 'auto';
 $bot_source_artist_url       = 'https://www.mybia2music.com/artists/{artist}/musics';
 $bot_source_artist_video_url = 'https://www.mybia2music.com/artists/{artist}/videos';
 $bot_source_artist_album_url = 'https://www.mybia2music.com/artists/{artist}/albums';
+$bot_auto_video       = true;
+$bot_auto_album       = true;
+$bot_auto_video_url   = 'https://www.mybia2music.com/videos';
+$bot_auto_album_url   = 'https://www.mybia2music.com/albums';
+$bot_auto_media_items = 10;
+$bot_auto_media_first = 3;
 
 /* -------------------------------------------------------
  |  ورود به پنل ربات (HTTP Basic Auth)

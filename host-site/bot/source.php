@@ -26,9 +26,16 @@ function bm_source_user_agent() {
 
 /**
  * GET با cURL؛ خروجی: ['body', 'code', 'error', 'url' (آدرس نهایی بعد از ریدایرکت)]
+ * هر آدرس در یک اجرا فقط یک بار از شبکه خوانده می‌شود (پاسخ‌های موفق چند آدرس آخر در حافظه می‌مانند): auto.php نوع صفحه را
+ * قبل از ثبت می‌پرسد و بعد script.php / bot/media.php همان صفحه را دوباره می‌خوانند — بدون این حافظه دو بار دانلود می‌شد.
  */
 function bm_source_http_get($url, $timeout = 40) {
-    $out = ['body' => '', 'code' => 0, 'error' => '', 'url' => (string) $url];
+    static $memo = [];
+    $url = (string) $url;
+    if (isset($memo[$url])) {
+        return $memo[$url];
+    }
+    $out = ['body' => '', 'code' => 0, 'error' => '', 'url' => $url];
     if (!function_exists('curl_init')) {
         $out['error'] = 'cURL روی سرور فعال نیست';
         return $out;
@@ -61,6 +68,12 @@ function bm_source_http_get($url, $timeout = 40) {
         curl_close($ch); // از PHP 8 بی‌اثر و در 8.5 منسوخ است
     }
     $out['body'] = is_string($body) ? $body : '';
+    if ($out['body'] !== '' && $out['error'] === '' && $out['code'] < 400) {
+        if (count($memo) >= 6) {
+            array_shift($memo); // صفحه‌های قطعه‌های یک آلبوم زیادند؛ فقط چند تای آخر نگه داشته می‌شود
+        }
+        $memo[$url] = $out;
+    }
     return $out;
 }
 
@@ -862,12 +875,14 @@ function bm_source_lyrics($body, $song = '') {
 }
 
 /* -------------------------------------------------------
- |  فهرست آهنگ‌های یک هنرمند (آرشیو هنرمندان)
+ |  فهرست آهنگ‌های یک هنرمند (آرشیو هنرمندان) و فهرست‌های عمومی سایت (/videos، /albums — ارسال خودکار)
  * ------------------------------------------------------ */
 
 /**
- * فهرست آهنگ‌های یک هنرمند از صفحه‌ی هنرمند سایت مبدأ (/artists/{slug}/musics؛ صفحه‌های /videos و /albums همان ساختار را دارند)
- * هر آیتم: لینک /{id}/{slug} + «<strong>نام آهنگ</strong> نام خواننده» (یا alt تصویر «نام خواننده نام آهنگ»)
+ * فهرست آیتم‌های یک صفحه‌ی فهرست سایت مبدأ: صفحه‌ی هنرمند (/artists/{slug}/musics، /videos، /albums) یا فهرست‌های
+ * عمومی «ویدیوها» و «آلبوم‌ها» (/videos، /albums) که ساختار یکسانی دارند
+ * هر آیتم: لینک /{id}/{slug} + «<strong>نام اثر</strong> نام خواننده» (داخل لینک، یا کنار لینکی که فقط تصویر دارد)
+ * یا alt تصویر «نام خواننده نام اثر» (وقتی عنوان صفحه نام هنرمند را می‌گوید)
  * خروجی: [['url' => …, 'artist' => …, 'song' => …], …] به ترتیب صفحه (جدیدترین اول)، بدون تکرار
  */
 function bm_source_artist_listing($html, $base = '') {
@@ -892,13 +907,13 @@ function bm_source_artist_listing($html, $base = '') {
     }
 
     $items = [];
-    if (!preg_match_all('#<a\b[^>]*\bhref=(["\'])([^"\']*?/\d{4,}/[^"\'/?\#]+/?)\1[^>]*>(.*?)</a>#isu', $body, $anchors, PREG_SET_ORDER)) {
+    if (!preg_match_all('#<a\b[^>]*\bhref=(["\'])([^"\']*?/\d{4,}/[^"\'/?\#]+/?)\1[^>]*>(.*?)</a>#isu', $body, $anchors, PREG_SET_ORDER | PREG_OFFSET_CAPTURE)) {
         return [];
     }
     foreach ($anchors as $anchor) {
-        $url   = bm_source_abs_url(html_entity_decode($anchor[2], ENT_QUOTES | ENT_HTML5, 'UTF-8'), $base);
+        $url   = bm_source_abs_url(html_entity_decode($anchor[2][0], ENT_QUOTES | ENT_HTML5, 'UTF-8'), $base);
         $url   = rtrim($url, '/');
-        $inner = $anchor[3];
+        $inner = $anchor[3][0];
         $song  = '';
         $who   = '';
         $sure  = false;
@@ -908,13 +923,41 @@ function bm_source_artist_listing($html, $base = '') {
             $sure = $song !== '';
         }
         if ($song === '') {
-            // فقط تصویر: alt = «نام خواننده نام آهنگ»
+            // لینک فقط تصویر دارد: alt = «نام خواننده نام اثر»
             $alt = preg_match('#\balt=(["\'])(.*?)\1#isu', $inner, $m) ? bm_source_text(html_entity_decode($m[2], ENT_QUOTES | ENT_HTML5, 'UTF-8')) : '';
             $txt = $alt !== '' ? $alt : bm_source_text($inner);
-            if ($txt !== '' && $artist !== '' && strpos($txt, $artist) === 0) {
+            // کارت شبکه‌ای: «<strong>نام اثر</strong> نام خواننده» بلافاصله بعد از لینک تصویر (تا لینک بعدی) — فهرست‌های عمومی
+            // /videos و /albums که عنوان صفحه نام هنرمند ندارد فقط همین را دارند
+            $after = substr($body, $anchor[0][1] + strlen($anchor[0][0]), 600);
+            if (preg_match('#<a\b#iu', $after, $m, PREG_OFFSET_CAPTURE)) {
+                $after = substr($after, 0, $m[0][1]);
+            }
+            if (preg_match('#<(strong|b)\b[^>]*>(.*?)</\1>#isu', $after, $m) && bm_source_text($m[2]) !== '') {
+                $cand = bm_source_text($m[2]);
+                // نام خواننده: (الف) alt = «نام خواننده نام اثر» → هر چه قبل از نام اثر است؛ (ب) متن کنار نام اثر (ممکن است دکمه/مدت هم داشته باشد)
+                $alt_who = '';
+                if ($alt !== '' && bm_source_ends_with_ci($alt, $cand) && mb_strlen($alt, 'UTF-8') > mb_strlen($cand, 'UTF-8')) {
+                    $alt_who = trim((string) preg_replace('/[\s\-–:]+$/u', '', mb_substr($alt, 0, mb_strlen($alt, 'UTF-8') - mb_strlen($cand, 'UTF-8'), 'UTF-8')));
+                }
+                $rest = bm_source_text(preg_replace('#<(strong|b)\b[^>]*>.*?</\1>#isu', ' ', $after, 1));
+                if ($rest !== '' && mb_strlen($rest, 'UTF-8') > 80) {
+                    $rest = '';
+                }
+                if ($alt_who !== '' && $rest !== '' && $rest !== $alt_who) {
+                    // هر دو هست ولی فرق دارند: آن که داخل دیگری است درست است («پخش اشوان 3:45» ⊃ «اشوان»؛ «کاور آلبوم رضا بهرام» ⊃ «رضا بهرام»)
+                    $who = (mb_strpos($rest, $alt_who, 0, 'UTF-8') !== false) ? $alt_who : ((mb_strpos($alt_who, $rest, 0, 'UTF-8') !== false) ? $rest : $alt_who);
+                } else {
+                    $who = $alt_who !== '' ? $alt_who : (($alt === '' || strpos($alt, $rest) === 0) ? $rest : '');
+                }
+                if ($who !== '') {
+                    $song = $cand;
+                    $sure = true;
+                }
+            }
+            if ($song === '' && $txt !== '' && $artist !== '' && strpos($txt, $artist) === 0) {
                 $song = trim((string) preg_replace('/^[\s\-–:]+|[\s\-–:]+$/u', '', (string) substr($txt, strlen($artist))));
                 $who  = $artist;
-            } elseif ($txt !== '' && $alt === '') {
+            } elseif ($song === '' && $txt !== '' && $alt === '') {
                 $song = $txt;
             }
         }
@@ -934,6 +977,38 @@ function bm_source_artist_listing($html, $base = '') {
     foreach ($items as $item) {
         unset($item['sure']);
         $out[] = $item;
+    }
+    return $out;
+}
+
+/**
+ * خواندن یک صفحه‌ی فهرست سایت مبدأ (فهرست عمومی /videos یا /albums برای ارسال خودکار، یا صفحه‌ی هنرمند) — جدیدترین اول
+ * خروجی: ['items' => [url => ['artist', 'song', 'title']], 'error' => '']  (title = «خواننده – اثر» برای گزارش؛ artist ممکن است خالی باشد)
+ */
+function bm_source_listing_items($url, $max = 10) {
+    $out      = ['items' => [], 'error' => ''];
+    $response = bm_source_http_get($url, 30);
+    if ($response['body'] === '' || $response['code'] >= 400) {
+        $out['error'] = ($response['error'] !== '' ? 'cURL: ' . $response['error'] : 'HTTP ' . $response['code']);
+        return $out;
+    }
+    $rows = bm_source_artist_listing($response['body'], $response['url'] !== '' ? $response['url'] : (string) $url);
+    if (empty($rows)) {
+        $out['error'] = 'آیتمی در صفحه پیدا نشد (ساختار صفحه عوض شده؟)';
+        return $out;
+    }
+    foreach ($rows as $row) {
+        if (count($out['items']) >= max(1, (int) $max)) {
+            break;
+        }
+        if ($row['url'] === '' || isset($out['items'][$row['url']])) {
+            continue;
+        }
+        $out['items'][$row['url']] = [
+            'artist' => $row['artist'],
+            'song'   => $row['song'],
+            'title'  => trim(($row['artist'] !== '' ? $row['artist'] . ' – ' : '') . $row['song']),
+        ];
     }
     return $out;
 }

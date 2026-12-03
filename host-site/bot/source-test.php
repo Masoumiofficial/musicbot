@@ -4,7 +4,8 @@
  *   bot/source-test.php?url=لینک-صفحه‌ی-آهنگ   → آنچه ربات از صفحه می‌خواند (نام‌ها، کاور، لینک‌های 320/128، عوامل، متن ترانه، نوع صفحه)
  *                                              برای صفحه‌ی موزیک ویدیو: لینک کیفیت‌های 1080/720/480؛ برای آلبوم: فهرست قطعه‌ها (آرشیو هنرمندان → پست‌ساز)
  *   bot/source-test.php?url=…&mode=api          → همان لینک با API قدیمی (مقایسه)
- *   bot/source-test.php?feed=1                  → فهرست آیتم‌های جدید که auto.php می‌بیند ($bot_feed_urls در config.php)
+ *   bot/source-test.php?feed=1                  → فهرست آیتم‌های جدید که auto.php می‌بیند ($bot_feed_urls در config.php) + فهرست‌های
+ *                                                 ویدیوها و آلبوم‌ها برای ارسال خودکار ($bot_auto_video_url / $bot_auto_album_url)
  * با یوزر/رمز پنل ربات باز می‌شود.
  */
 include('config.php');
@@ -93,6 +94,32 @@ if ($st_feed) {
         echo '</ul>';
     }
     echo '</div>';
+
+    // فهرست‌های ویدیو و آلبوم (ارسال خودکار؛ همان‌طور که auto.php می‌خواند — نام‌ها از «<strong>اثر</strong> خواننده» کنار هر لینک)
+    $st_lists = [
+        'video' => ['on' => !isset($bot_auto_video) || !empty($bot_auto_video), 'url' => !empty($bot_auto_video_url) ? (string) $bot_auto_video_url : 'https://www.mybia2music.com/videos', 'label' => 'فهرست ویدیوها', 'var' => '$bot_auto_video'],
+        'album' => ['on' => !isset($bot_auto_album) || !empty($bot_auto_album), 'url' => !empty($bot_auto_album_url) ? (string) $bot_auto_album_url : 'https://www.mybia2music.com/albums', 'label' => 'فهرست آلبوم‌ها', 'var' => '$bot_auto_album'],
+    ];
+    $st_media_items = isset($bot_auto_media_items) ? max(1, (int) $bot_auto_media_items) : 10;
+    foreach ($st_lists as $st_kind => $st_list) {
+        $t0      = microtime(true);
+        $listing = bm_source_listing_items($st_list['url'], 300);
+        echo '<div class="box"><h2>' . st_h($st_list['label']) . ' — ارسال خودکار (' . round(microtime(true) - $t0, 1) . ' ثانیه)</h2>';
+        echo '<p class="note">' . st_h($st_list['url']) . ' — در config.php: <code>' . st_h($st_list['var']) . ' = ' . ($st_list['on'] ? 'true' : 'false') . '</code>'
+            . ($st_list['on'] ? '' : ' (خاموش؛ auto.php این فهرست را نمی‌خواند)') . '</p>';
+        if (empty($listing['items'])) {
+            echo '<p class="bad">' . st_h($listing['error']) . '</p>';
+        } else {
+            echo '<p class="ok">' . count($listing['items']) . ' آیتم (جدیدترین اول)؛ auto.php ' . $st_media_items . ' آیتم اول را بررسی می‌کند ($bot_auto_media_items)</p><ol>';
+            foreach ($listing['items'] as $url => $row) {
+                echo '<li><a href="?url=' . rawurlencode($url) . '">' . st_h($row['title'] !== '' ? $row['title'] : bm_source_title_from_url($url)) . '</a>'
+                    . ($row['artist'] === '' ? ' <span class="bad">(نام خواننده از فهرست خوانده نشد؛ از خود صفحه خوانده می‌شود)</span>' : '')
+                    . ' <span class="note">' . st_h($url) . '</span></li>';
+            }
+            echo '</ol>';
+        }
+        echo '</div>';
+    }
 }
 
 if ($st_url !== '') {
@@ -117,8 +144,8 @@ if ($st_url !== '') {
             }
             $has_file = trim((string) ($r['music320'] ?? '')) !== '' || trim((string) ($r['music128'] ?? '')) !== '';
             if ($kind !== '' && $kind !== 'music') {
-                echo '<p class="bad">نوع صفحه: ' . st_h(bm_source_kind_label($kind)) . ' — ربات این صفحه را رد می‌کند (فقط تک‌آهنگ)؛ موزیک ویدیو و آلبوم را از آرشیو هنرمندان (تب «موزیک ویدیوها» / «آلبوم‌ها») یا پست‌ساز بفرستید.</p>';
-                // آنچه آرشیو هنرمندان برای ویدیو/آلبوم از همین صفحه می‌خواند (archive/core/media.php)
+                echo '<p class="bad">نوع صفحه: ' . st_h(bm_source_kind_label($kind)) . ' — مسیر تک‌آهنگ (script.php) این صفحه را رد می‌کند؛ موزیک ویدیو و آلبوم با موتور پست‌ساز ثبت می‌شوند: ارسال خودکار (auto.php، اگر روشن باشد)، آرشیو هنرمندان (تب «موزیک ویدیوها» / «آلبوم‌ها») یا خود پست‌ساز.</p>';
+                // آنچه آرشیو هنرمندان و ارسال خودکار برای ویدیو/آلبوم از همین صفحه می‌خوانند (bot/media.php)
                 $st_page = bm_source_http_get($st_url, 40);
                 if ($st_page['body'] !== '' && $st_page['code'] < 400) {
                     $st_body = bm_source_body($st_page['body']);
