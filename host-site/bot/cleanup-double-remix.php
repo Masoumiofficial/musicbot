@@ -1,6 +1,6 @@
 <?php
 /**
- * پیش‌نمایش و اصلاح نامک پست‌هایی که پسوند «-remix» در آن‌ها تکرار شده است
+ * پیش‌نمایش و اصلاح نامک پست‌هایی که پسوند نوع (ریمیکس/آلبوم/ویدیو) در آن‌ها تکرار شده است
  *
  * آدرس: /bot/cleanup-double-remix.php
  * دسترسی فقط با همان Basic Auth ربات است. صفحه در ابتدا فقط فهرست می‌کند؛ اصلاح فقط با انتخاب پست‌ها،
@@ -9,42 +9,62 @@
  */
 include_once __DIR__ . '/config.php';
 require_once __DIR__ . '/auth.php';
-bm_require_auth('اصلاح نامک ریمیکس');
+bm_require_auth('اصلاح نامک‌های تکراری');
 require_once dirname(__DIR__) . '/wp-load.php';
 
 nocache_headers();
 header('Content-Type: text/html; charset=utf-8');
 
-/** فقط پست‌های فعال با دو یا چند پسوند انتهایی -remix را پیدا می‌کند */
+/** نوع پسوند تکراری در انتهای نامک را برمی‌گرداند؛ فقط suffixهای پست‌ساز */
+function bmcr_duplicate_suffix($slug) {
+    foreach (['remix', 'album', 'video'] as $suffix) {
+        $quoted = preg_quote($suffix, '/');
+        if (preg_match('/(?:^|-)'. $quoted . '(?:-' . $quoted . ')+(?:-\d+)?$/i', (string) $slug)) {
+            return $suffix;
+        }
+    }
+    return '';
+}
+
+/** فقط پست‌های فعال با پسوند انتهایی تکراریِ remix/album/video را پیدا می‌کند */
 function bmcr_candidates() {
     global $wpdb;
-    $like = '%' . $wpdb->esc_like('remix-remix') . '%';
-    $sql  = $wpdb->prepare(
+    $like_remix = '%' . $wpdb->esc_like('remix-remix') . '%';
+    $like_album = '%' . $wpdb->esc_like('album-album') . '%';
+    $like_video = '%' . $wpdb->esc_like('video-video') . '%';
+    $sql        = $wpdb->prepare(
         "SELECT ID, post_title, post_name, post_status, post_date, post_type, post_parent
          FROM {$wpdb->posts}
          WHERE post_type = %s
            AND post_status IN ('publish', 'draft', 'pending', 'future', 'private')
-           AND post_name LIKE %s
+           AND (post_name LIKE %s OR post_name LIKE %s OR post_name LIKE %s)
          ORDER BY ID DESC",
         'post',
-        $like
+        $like_remix,
+        $like_album,
+        $like_video
     );
     $rows = (array) $wpdb->get_results($sql);
     $out  = [];
     foreach ($rows as $row) {
-        // بررسی دوباره در PHP؛ فقط تکرار واقعیِ پسوند در انتهای نامک پذیرفته می‌شود.
-        if (preg_match('/(?:^|-)remix(?:-remix)+(?:-\d+)?$/i', (string) $row->post_name)) {
+        $suffix = bmcr_duplicate_suffix($row->post_name);
+        if ($suffix !== '') {
+            $row->bmcr_suffix = $suffix;
             $out[] = $row;
         }
     }
     return $out;
 }
 
-/** یک پسوند تکراری را نگه می‌دارد و اگر نامک مقصد گرفته شده باشد، نامک یکتای وردپرس را برمی‌گرداند */
+/** یک پسوند تکراری را نگه می‌دارد و اگر مقصد گرفته شده باشد، نامک یکتای وردپرس را می‌دهد */
 function bmcr_target_slug($post) {
-    $current = (string) $post->post_name;
-    $target  = preg_replace('/(?:-remix){2,}(-\d+)?$/i', '-remix$1', $current);
-    if (!is_string($target) || $target === '' || $target === $current) {
+    $suffix = bmcr_duplicate_suffix($post->post_name);
+    if ($suffix === '') {
+        return '';
+    }
+    $quoted = preg_quote($suffix, '/');
+    $target = preg_replace('/(?:-' . $quoted . '){2,}(-\d+)?$/i', '-' . $suffix . '$1', (string) $post->post_name);
+    if (!is_string($target) || $target === '' || $target === (string) $post->post_name) {
         return '';
     }
     return wp_unique_post_slug(
@@ -68,7 +88,7 @@ $bmcr_action   = isset($_POST['bmcr_action']) ? (string) wp_unslash($_POST['bmcr
 if ($bmcr_method === 'POST' && $bmcr_action === 'fix') {
     $bmcr_nonce = isset($_POST['bmcr_nonce']) ? (string) wp_unslash($_POST['bmcr_nonce']) : '';
     $bmcr_word  = isset($_POST['bmcr_confirm']) ? trim((string) wp_unslash($_POST['bmcr_confirm'])) : '';
-    if (!wp_verify_nonce($bmcr_nonce, 'bmcr_fix_double_remix')) {
+    if (!wp_verify_nonce($bmcr_nonce, 'bmcr_fix_double_kind_slugs')) {
         $bmcr_errors[] = 'فرم منقضی یا نامعتبر است؛ صفحه را تازه کنید و دوباره تلاش کنید.';
     } elseif ($bmcr_word !== 'اصلاح') {
         $bmcr_errors[] = 'برای تأیید، دقیقاً عبارت «اصلاح» را وارد کنید.';
@@ -87,10 +107,10 @@ if ($bmcr_method === 'POST' && $bmcr_action === 'fix') {
             }
         }
         if (empty($bmcr_ids)) {
-            $bmcr_errors[] = 'هیچ‌کدام از پست‌های انتخاب‌شده در فهرست نامک‌های دوگانه نیستند.';
+            $bmcr_errors[] = 'هیچ‌کدام از پست‌های انتخاب‌شده نامک تکراری ندارند.';
         } else {
             foreach ($bmcr_ids as $bmcr_id) {
-                $bmcr_post  = $bmcr_allowed[$bmcr_id];
+                $bmcr_post   = $bmcr_allowed[$bmcr_id];
                 $bmcr_target = bmcr_target_slug($bmcr_post);
                 if ($bmcr_target === '') {
                     $bmcr_errors[] = 'نامک مقصد برای پست ID ' . $bmcr_id . ' ساخته نشد؛ تغییری اعمال نشد.';
@@ -102,7 +122,7 @@ if ($bmcr_method === 'POST' && $bmcr_action === 'fix') {
                 ], true);
                 if (is_wp_error($bmcr_result) || !$bmcr_result) {
                     $bmcr_detail = is_wp_error($bmcr_result) ? ': ' . $bmcr_result->get_error_message() : '';
-                    $bmcr_errors[] = 'اصلاح نامک پست ID ' . $bmcr_id . ' ناموفق بود' . $bmcr_detail . '؛ پست حذف نشد.';
+                    $bmcr_errors[] = 'اصلاح نامک پست ID ' . $bmcr_id . ' ناموفق بود' . $bmcr_detail . '؛ خود پست حذف نشد.';
                 } else {
                     $bmcr_saved = get_post($bmcr_id);
                     $bmcr_saved_slug = $bmcr_saved ? (string) $bmcr_saved->post_name : $bmcr_target;
@@ -120,7 +140,7 @@ $bmcr_candidates = bmcr_candidates();
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>اصلاح نامک‌های دوگانه‌ی ریمیکس</title>
+<title>اصلاح نامک‌های تکراری ریمیکس، آلبوم و ویدیو</title>
 <style>
 body{font-family:Tahoma,Arial,sans-serif;background:#f5f6fa;color:#1d2433;margin:0;padding:24px;line-height:1.8}
 main{max-width:1100px;margin:0 auto;background:#fff;border:1px solid #e2e6ef;border-radius:14px;padding:24px;box-shadow:0 8px 28px #1725540d}
@@ -134,8 +154,8 @@ a{color:#175fc1}small{color:#606879}
 </head>
 <body>
 <main>
-<h1>اصلاح نامک‌های دوگانه‌ی ریمیکس</h1>
-<p>این ابزار فقط پست‌هایی را نشان می‌دهد که نامک‌شان با دو یا چند <code>-remix</code> پشت سر هم تمام می‌شود. ابتدا فهرست و نامک مقصد را بررسی کنید؛ هیچ تغییری خودکار اعمال نمی‌شود.</p>
+<h1>اصلاح نامک‌های تکراری ریمیکس، آلبوم و ویدیو</h1>
+<p>این ابزار فقط نامک‌هایی را نشان می‌دهد که با دو یا چند <code>-remix</code>، <code>-album</code> یا <code>-video</code> پشت سر هم تمام می‌شوند. ابتدا فهرست و نامک مقصد را بررسی کنید؛ هیچ تغییری خودکار اعمال نمی‌شود.</p>
 <div class="note">با تأیید، فقط نامک URL همان پست اصلاح می‌شود؛ شناسه، عنوان، متن، دسته‌ها، فایل‌ها و متاها باقی می‌مانند (زمان ویرایش وردپرس ممکن است به‌روز شود). اگر نامکِ بدون تکرار قبلاً استفاده شده باشد، وردپرس برای یکتا ماندن URL عددی مثل <code>-2</code> اضافه می‌کند.</div>
 <?php foreach ($bmcr_messages as $bmcr_message) : ?>
 <div class="good"><?php echo bmcr_h($bmcr_message); ?></div>
@@ -144,19 +164,20 @@ a{color:#175fc1}small{color:#606879}
 <div class="bad"><?php echo bmcr_h($bmcr_error); ?></div>
 <?php endforeach; ?>
 <?php if (empty($bmcr_candidates)) : ?>
-<p><strong>پستی با نامک دوگانه‌ی «-remix-remix» پیدا نشد.</strong></p>
+<p><strong>نامک تکراری برای ریمیکس، آلبوم یا ویدیو پیدا نشد.</strong></p>
 <?php else : ?>
 <p><strong><?php echo (int) count($bmcr_candidates); ?></strong> پست پیدا شد. فقط مواردی را که می‌خواهید نامک‌شان اصلاح شود تیک بزنید:</p>
 <form method="post" onsubmit="return confirm('فقط نامک URL پست‌های انتخاب‌شده اصلاح شود؟ خود پست حذف نمی‌شود.');">
 <input type="hidden" name="bmcr_action" value="fix">
-<?php wp_nonce_field('bmcr_fix_double_remix', 'bmcr_nonce'); ?>
+<?php wp_nonce_field('bmcr_fix_double_kind_slugs', 'bmcr_nonce'); ?>
 <table>
-<thead><tr><th>انتخاب</th><th>ID</th><th>عنوان</th><th>نامک فعلی</th><th>نامک مقصد</th><th>وضعیت / تاریخ</th><th>لینک فعلی</th></tr></thead>
+<thead><tr><th>انتخاب</th><th>ID</th><th>نوع پسوند</th><th>عنوان</th><th>نامک فعلی</th><th>نامک مقصد</th><th>وضعیت / تاریخ</th><th>لینک فعلی</th></tr></thead>
 <tbody>
 <?php foreach ($bmcr_candidates as $bmcr_row) : $bmcr_preview_slug = bmcr_target_slug($bmcr_row); ?>
 <tr>
 <td><input type="checkbox" name="post_ids[]" value="<?php echo (int) $bmcr_row->ID; ?>"></td>
 <td><?php echo (int) $bmcr_row->ID; ?></td>
+<td><?php echo bmcr_h($bmcr_row->bmcr_suffix); ?></td>
 <td><?php echo bmcr_h($bmcr_row->post_title); ?></td>
 <td><code><?php echo bmcr_h($bmcr_row->post_name); ?></code></td>
 <td><code><?php echo bmcr_h($bmcr_preview_slug !== '' ? $bmcr_preview_slug : 'نامک مقصد ساخته نشد'); ?></code></td>
