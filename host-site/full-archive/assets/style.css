@@ -67,6 +67,8 @@ button{cursor:pointer}
 .sync-errors li.st-ok b{color:#047857}
 .sync-errors li.st-error{color:#b91c1c}
 .sync-errors li.st-error b{color:#b91c1c}
+.sync-errors li.st-warn{color:#b45309}
+.sync-errors li.st-warn b{color:#b45309}
 .hero-btn.ghost{background:transparent;border-color:rgba(255,255,255,.28)}
 .hero-btn.ghost:hover{background:rgba(255,255,255,.12)}
 

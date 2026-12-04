@@ -8,11 +8,20 @@
  */
 
 /*
- * درخواست‌های API از همین آدرس (index.php?bmfa=stats، POST با بدنه‌ی JSON یا هدر X-BMFA-Action) یک‌راست به core/api.php سپرده می‌شوند.
- * صفحه از همین مسیر استفاده می‌کند: روی بعضی هاست‌ها درخواست مستقیم به core/api.php با پارامتر «action» خالی به PHP می‌رسید.
+ * درخواست‌های API از همین آدرس یک‌راست به core/api.php سپرده می‌شوند: index.php?bmfa=stats، کلید بی‌مقدار (index.php?bmfa_stats یا index.php?stats)،
+ * index.php/stats، POST با بدنه‌ی JSON یا هدر X-BMFA-Action. صفحه از همین مسیر استفاده می‌کند: روی بعضی هاست‌ها درخواست مستقیم به
+ * core/api.php با پارامتر «action» خالی به PHP می‌رسید؛ چند راه هم‌زمان فرستاده می‌شود تا یکی حتماً برسد (core/api.php خودش انتخاب می‌کند).
  */
-if (isset($_GET['bmfa']) || isset($_POST['bmfa']) || !empty($_SERVER['HTTP_X_BMFA_ACTION'])
+$bmfa_qs = (string) ($_SERVER['QUERY_STRING'] ?? '');
+if (strpos((string) ($_SERVER['REQUEST_URI'] ?? ''), '?') !== false) {
+    $bmfa_qs .= '&' . substr((string) $_SERVER['REQUEST_URI'], strpos((string) $_SERVER['REQUEST_URI'], '?') + 1);
+}
+if (isset($_GET['bmfa']) || isset($_POST['bmfa']) || strpos($bmfa_qs, 'bmfa') !== false
+    || isset($_GET['stats']) || isset($_GET['diag']) || isset($_GET['env'])
+    || !empty($_SERVER['HTTP_X_BMFA_ACTION']) || !empty($_SERVER['REDIRECT_HTTP_X_BMFA_ACTION'])
+    || trim((string) ($_SERVER['PATH_INFO'] ?? ''), '/') !== ''
     || stripos((string) ($_SERVER['CONTENT_TYPE'] ?? ($_SERVER['HTTP_CONTENT_TYPE'] ?? '')), 'application/json') !== false) {
+    define('BMFA_VIA_INDEX', true);
     require __DIR__ . '/core/api.php';
     exit;
 }
@@ -37,7 +46,7 @@ require_once $bm_wp_load;
 require_once __DIR__ . '/core/fullarchive.php';
 
 /* ---- هم‌نسخه بودن فایل‌های پوشه‌ی core (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شده باشند) ---- */
-$bmfa_expect     = 3; // باید با bmfa_version() در core/fullarchive.php و BMFA_API_VERSION در core/api.php یکی باشد
+$bmfa_expect     = 4; // باید با bmfa_version() در core/fullarchive.php و BMFA_API_VERSION در core/api.php یکی باشد
 $bmfa_lib_ver    = function_exists('bmfa_version') ? (int) bmfa_version() : 1;
 $bmfa_api_file   = __DIR__ . '/core/api.php';
 $bmfa_api_src    = is_file($bmfa_api_file) ? (string) @file_get_contents($bmfa_api_file) : '';

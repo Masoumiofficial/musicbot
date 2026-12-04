@@ -3,9 +3,12 @@
  * فول آرشیو — واسط JSON (همه‌ی کارها از صفحه‌ی index.php با جاوااسکریپت صدا زده می‌شوند)
  *
  * نام عملیات در پارامتر «bmfa» می‌آید (?bmfa=stats) — نه «action»: روی بعضی هاست‌ها پارامتری به نام action خالی به PHP می‌رسد
- * (فایروال/قانون بازنویسی هاست). پارامترها از سه جا خوانده می‌شوند: بدنه‌ی JSON درخواست (روش صفحه: POST با Content-Type: application/json)،
- * بعد $_POST / $_GET، بعد خودِ رشته‌ی پرس‌وجو؛ نام عملیات از هدر X-BMFA-Action هم پذیرفته می‌شود. «action» هنوز به عنوان نام قدیمی قبول است.
+ * (فایروال/قانون بازنویسی هاست). پارامترها از چند جا خوانده می‌شوند: بدنه‌ی JSON درخواست (روش صفحه: POST با Content-Type: application/json)،
+ * بعد $_POST / $_GET، بعد بدنه‌ی فرم و خودِ رشته‌ی پرس‌وجو (QUERY_STRING / REQUEST_URI). نام عملیات به همه‌ی این راه‌ها به علاوه‌ی هدر X-BMFA-Action،
+ * کلیدِ بی‌مقدار (?bmfa_stats یا ?stats) و PATH_INFO (index.php/stats) پذیرفته می‌شود؛ اولین راهی که نام شناخته‌شده‌ای داشته باشد برنده است
+ * (مقدار خراب/بی‌معنی در یک راه، راه‌های بعدی را از کار نمی‌اندازد). «action» هنوز به عنوان نام قدیمی قبول است.
  * index.php هم هر درخواستی که bmfa داشته باشد را به همین فایل می‌سپارد (full-archive/index.php?bmfa=stats) — صفحه از همین مسیر استفاده می‌کند.
+ * اگر نام عملیات شناخته نشود، پاسخ خطا «lines» دارد: گزارش این‌که درخواست چگونه به PHP رسیده و نسخه‌ی چهار فایل فول آرشیو روی هاست.
  *
  * عملیات (GET یا POST):
  *   stats                      آمار فهرست محلی + وضعیت نقشه‌ها
@@ -20,12 +23,13 @@
  *   send     id,same_title     (POST) ارسال یک آیتم (تک‌آهنگ → ربات، بقیه → پست‌ساز)؛ نتیجه روی ردیف می‌نشیند
  *   reset    confirm=1         (POST) پاک کردن فهرست محلی
  *   diag                       عیب‌یابی اتصال سرور به سایت مبدأ (نسخه‌ها، جدول‌ها، نتیجه‌ی خواندن نقشه با همه‌ی راه‌ها، یک صفحه‌ی HTML برای مقایسه)
+ *   env                        گزارش محیط درخواست (بدون وردپرس): چه چیزی به PHP رسیده، نسخه‌ی فایل‌ها — index.php?bmfa=env یا index.php?env
  *
  * خروجی همیشه JSON با کد 200 (وضعیت در خود پاسخ: ok / error …)؛ همان ورود پنل ربات (HTTP Basic)
  */
 
 // شماره‌ی نسخه‌ی این فایل (index.php آن را از متن فایل می‌خواند؛ باید با bmfa_version() در fullarchive.php یکی باشد)
-define('BMFA_API_VERSION', 3);
+define('BMFA_API_VERSION', 4);
 
 $bm_root    = dirname(__DIR__, 2);
 $bm_docroot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
@@ -60,20 +64,72 @@ function bmfa_fail($reason, $message, array $extra = []) {
     bmfa_json(array_merge(['status' => 'error', 'reason' => $reason, 'message' => $message], $extra));
 }
 
-/** بدنه‌ی JSON درخواست (روش صفحه) — [] اگر JSON نبود */
+/** بدنه‌ی خام درخواست (فقط یک بار خوانده می‌شود) */
+function bmfa_raw_input() {
+    static $input = null;
+    if ($input === null) {
+        $input = (string) @file_get_contents('php://input');
+    }
+    return $input;
+}
+
+function bmfa_content_type() {
+    return (string) ($_SERVER['CONTENT_TYPE'] ?? ($_SERVER['HTTP_CONTENT_TYPE'] ?? ''));
+}
+
+/** بدنه‌ی JSON درخواست (روش صفحه) — [] اگر JSON نبود؛ اگر بدنه با { شروع شود حتی بدون Content-Type درست هم JSON خوانده می‌شود */
 function bmfa_body() {
     static $body = null;
     if ($body === null) {
         $body = [];
-        $type = (string) ($_SERVER['CONTENT_TYPE'] ?? ($_SERVER['HTTP_CONTENT_TYPE'] ?? ''));
-        if (stripos($type, 'application/json') !== false) {
-            $decoded = json_decode((string) @file_get_contents('php://input'), true);
+        $raw  = bmfa_raw_input();
+        if ($raw !== '' && (stripos(bmfa_content_type(), 'application/json') !== false || substr(ltrim($raw), 0, 1) === '{')) {
+            $decoded = json_decode($raw, true);
             if (is_array($decoded)) {
                 $body = $decoded;
             }
         }
     }
     return $body;
+}
+
+/** بدنه‌ی فرم (application/x-www-form-urlencoded) که خودمان می‌خوانیم — برای وقتی $_POST خالی/خراب رسیده باشد */
+function bmfa_form() {
+    static $form = null;
+    if ($form === null) {
+        $form = [];
+        $raw  = bmfa_raw_input();
+        $type = bmfa_content_type();
+        if ($raw !== '' && !bmfa_body() && substr(ltrim($raw), 0, 1) !== '{' && ($type === '' || stripos($type, 'application/x-www-form-urlencoded') !== false)) {
+            parse_str($raw, $form);
+        }
+    }
+    return $form;
+}
+
+/** رشته‌های پرس‌وجو از هر جایی که وب‌سرور گذاشته باشد (QUERY_STRING، REDIRECT_QUERY_STRING، خودِ REQUEST_URI) — [منبع => پارامترهای پارس‌شده] */
+function bmfa_query_params() {
+    static $all = null;
+    if ($all === null) {
+        $all     = [];
+        $strings = [];
+        foreach (['QUERY_STRING', 'REDIRECT_QUERY_STRING'] as $key) {
+            if (isset($_SERVER[$key]) && (string) $_SERVER[$key] !== '') {
+                $strings[$key] = (string) $_SERVER[$key];
+            }
+        }
+        $uri = (string) ($_SERVER['REQUEST_URI'] ?? '');
+        $pos = strpos($uri, '?');
+        if ($pos !== false && $pos < strlen($uri) - 1) {
+            $strings['REQUEST_URI'] = substr($uri, $pos + 1);
+        }
+        foreach ($strings as $source => $qs) {
+            $parsed = [];
+            parse_str($qs, $parsed);
+            $all[$source] = $parsed;
+        }
+    }
+    return $all;
 }
 
 /** یک مقدار اسکالر → رشته (bool هم '1'/'' می‌شود) */
@@ -84,8 +140,8 @@ function bmfa_scalar($value, $default) {
     return is_bool($value) ? ($value ? '1' : '') : (string) $value;
 }
 
+/** یک پارامتر: بدنه‌ی JSON → $_POST → $_GET → بدنه‌ی فرم → رشته‌ی پرس‌وجو (خام) → پیش‌فرض */
 function bmfa_in($key, $default = '') {
-    static $raw = null;
     $body = bmfa_body();
     if (array_key_exists($key, $body)) {
         return bmfa_scalar($body[$key], $default);
@@ -96,40 +152,274 @@ function bmfa_in($key, $default = '') {
     if (isset($_GET[$key])) {
         return bmfa_scalar($_GET[$key], $default);
     }
-    // پشتیبان: اگر هاست/افزونه‌ای $_GET یا $_POST را خالی کرده باشد، خودِ رشته‌ی پرس‌وجو و بدنه‌ی فرم خوانده می‌شود
-    if ($raw === null) {
-        $raw = [];
-        parse_str((string) ($_SERVER['QUERY_STRING'] ?? ''), $raw);
-        if (empty($body)) {
-            $form = (string) @file_get_contents('php://input');
-            if ($form !== '' && strpos((string) ($_SERVER['CONTENT_TYPE'] ?? 'application/x-www-form-urlencoded'), 'application/x-www-form-urlencoded') !== false) {
-                $from_form = [];
-                parse_str($form, $from_form);
-                $raw = $from_form + $raw;
-            }
-        }
+    // پشتیبان: اگر هاست/افزونه‌ای $_GET یا $_POST را خالی کرده باشد، بدنه‌ی فرم و خودِ رشته‌ی پرس‌وجو خوانده می‌شود
+    $form = bmfa_form();
+    if (isset($form[$key]) && !is_array($form[$key])) {
+        return (string) $form[$key];
     }
-    if (isset($raw[$key]) && !is_array($raw[$key])) {
-        return (string) $raw[$key];
+    foreach (bmfa_query_params() as $parsed) {
+        if (isset($parsed[$key]) && !is_array($parsed[$key])) {
+            return (string) $parsed[$key];
+        }
     }
     return $default;
 }
 
-/** نام عملیات: bmfa (بدنه‌ی JSON / POST / GET) → action (نام قدیمی) → هدر X-BMFA-Action → پیش‌فرض stats */
-function bmfa_action() {
-    foreach (['bmfa', 'action'] as $key) {
-        $value = strtolower(trim(bmfa_in($key, '')));
-        if ($value !== '') {
-            return $value;
-        }
-    }
-    $header = strtolower(trim((string) ($_SERVER['HTTP_X_BMFA_ACTION'] ?? '')));
-    return $header !== '' ? $header : 'stats';
+/** همه‌ی عملیات‌های شناخته‌شده */
+function bmfa_actions() {
+    return ['stats', 'plan', 'step', 'finish', 'list', 'ids', 'artists', 'enrich', 'probe', 'send', 'reset', 'diag', 'env'];
 }
 
-$action  = preg_replace('/[^a-z_]/', '', bmfa_action());
-$is_post = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
-$writes  = ['plan', 'step', 'finish', 'enrich', 'probe', 'send', 'reset'];
+/** نام عملیات را فقط با حروف کوچک لاتین و _ نگه می‌دارد (عمداً بدون PCRE، تا اگر preg روی هاست خراب بود این‌جا نشکند) */
+function bmfa_clean_name($value) {
+    $value = strtolower(trim((string) $value));
+    $out   = '';
+    for ($i = 0, $n = strlen($value); $i < $n; $i++) {
+        $c = $value[$i];
+        if (($c >= 'a' && $c <= 'z') || $c === '_') {
+            $out .= $c;
+        }
+    }
+    return $out;
+}
+
+/**
+ * همه‌ی جاهایی که نام عملیات ممکن است آمده باشد، به ترتیب اولویت: [منبع => مقدار خام]
+ * بدنه‌ی JSON (bmfa/action) → هدر X-BMFA-Action → $_POST → $_GET → رشته‌ی پرس‌وجو (QUERY_STRING / REDIRECT_QUERY_STRING / REQUEST_URI)
+ * → بدنه‌ی فرم → کلیدِ بی‌مقدار (?bmfa_stats یا ?stats؛ برای هاستی که «مقدار» پارامتر را خراب می‌کند) → PATH_INFO (index.php/stats)
+ */
+function bmfa_action_candidates() {
+    $found = [];
+    $body  = bmfa_body();
+    foreach (['bmfa', 'action'] as $key) {
+        if (array_key_exists($key, $body)) {
+            $found['json.' . $key] = bmfa_scalar($body[$key], '');
+        }
+    }
+    foreach (['HTTP_X_BMFA_ACTION' => 'header', 'REDIRECT_HTTP_X_BMFA_ACTION' => 'header.redirect'] as $key => $label) {
+        if (isset($_SERVER[$key])) {
+            $found[$label] = (string) $_SERVER[$key];
+        }
+    }
+    foreach (['bmfa', 'action'] as $key) {
+        if (isset($_POST[$key])) {
+            $found['post.' . $key] = bmfa_scalar($_POST[$key], '');
+        }
+    }
+    foreach (['bmfa', 'action'] as $key) {
+        if (isset($_GET[$key])) {
+            $found['get.' . $key] = bmfa_scalar($_GET[$key], '');
+        }
+    }
+    $sets = ['get' => $_GET] + bmfa_query_params(); // هم $_GET و هم رشته‌های خام، برای کلیدهای بی‌مقدار
+    foreach (bmfa_query_params() as $source => $parsed) {
+        foreach (['bmfa', 'action'] as $key) {
+            if (isset($parsed[$key]) && !is_array($parsed[$key])) {
+                $found[$source . '.' . $key] = (string) $parsed[$key];
+            }
+        }
+    }
+    $form = bmfa_form();
+    foreach (['bmfa', 'action'] as $key) {
+        if (isset($form[$key]) && !is_array($form[$key])) {
+            $found['form.' . $key] = (string) $form[$key];
+        }
+    }
+    foreach ($sets as $source => $params) {
+        if (!is_array($params)) {
+            continue;
+        }
+        foreach ($params as $key => $value) {
+            $key = (string) $key;
+            if (strpos($key, 'bmfa_') === 0 && strlen($key) > 5) {
+                $found[$source . '.key'] = substr($key, 5);
+                break;
+            }
+            if ($value === '' && in_array($key, bmfa_actions(), true)) {
+                $found[$source . '.key'] = $key;
+                break;
+            }
+        }
+    }
+    foreach (['PATH_INFO', 'ORIG_PATH_INFO'] as $key) {
+        $info = trim((string) ($_SERVER[$key] ?? ''), '/');
+        if ($info !== '') {
+            $found['path'] = $info;
+            break;
+        }
+    }
+    return $found;
+}
+
+/**
+ * نام عملیات + این‌که از کدام راه رسید: اولین راهی که نام شناخته‌شده‌ای در آن باشد برنده است؛ مقدارهای خراب (بی‌معنی) کنار گذاشته
+ * و در «odd» گزارش می‌شوند. اگر هیچ راهی نام شناخته‌شده نداشت: مقدار خراب (پاک‌شده) برمی‌گردد تا خطای «ناشناخته» با گزارش داده شود؛
+ * اگر اصلاً نامی نیامده بود، پیش‌فرض stats.
+ */
+function bmfa_resolve_action() {
+    static $res = null;
+    if ($res !== null) {
+        return $res;
+    }
+    $res = ['action' => '', 'source' => '', 'candidates' => bmfa_action_candidates(), 'odd' => []];
+    foreach ($res['candidates'] as $source => $raw) {
+        $clean = bmfa_clean_name($raw);
+        if ($clean !== '' && in_array($clean, bmfa_actions(), true)) {
+            if ($res['action'] === '') {
+                $res['action'] = $clean;
+                $res['source'] = $source;
+            }
+        } elseif (trim((string) $raw) !== '') {
+            $res['odd'][$source] = (string) $raw;
+        }
+    }
+    if ($res['action'] === '') {
+        if ($res['odd']) {
+            $res['action'] = bmfa_clean_name(reset($res['odd']));
+            $res['source'] = (string) key($res['odd']);
+        } else {
+            $res['action'] = 'stats';
+            $res['source'] = 'default';
+        }
+    }
+    return $res;
+}
+
+/** نمایش امن یک مقدار برای گزارش: بایت‌های غیرچاپی/غیرلاتین به صورت \xHH (تا نویسه‌های نامرئی هم دیده شوند) */
+function bmfa_show($value, $max = 60) {
+    $value = (string) $value;
+    $cut   = strlen($value) > $max;
+    $value = substr($value, 0, $max);
+    $out   = '';
+    for ($i = 0, $n = strlen($value); $i < $n; $i++) {
+        $o = ord($value[$i]);
+        $out .= ($o >= 0x20 && $o < 0x7f && $value[$i] !== '\\') ? $value[$i] : sprintf('\\x%02x', $o);
+    }
+    return '"' . $out . ($cut ? '…' : '') . '"';
+}
+
+function bmfa_show_map($params, $max = 10) {
+    if (!is_array($params) || !$params) {
+        return 'خالی';
+    }
+    $parts = [];
+    foreach ($params as $key => $value) {
+        if (count($parts) >= $max) {
+            $parts[] = '… (' . count($params) . ' کلید)';
+            break;
+        }
+        $parts[] = $key . ' = ' . (is_array($value) ? '[آرایه]' : bmfa_show($value));
+    }
+    return implode(' · ', $parts);
+}
+
+function bmfa_ini($key) {
+    $value = ini_get($key);
+    if ($value === false) {
+        return '-';
+    }
+    return (string) $value === '' ? '(خالی)' : (string) $value;
+}
+
+/** شماره‌ی نسخه از متن یک فایل: اولین عدد بعد از نشانه (بدون PCRE)؛ 0 = نشانه پیدا نشد */
+function bmfa_marker_version($src, $needle) {
+    $pos = strpos($src, $needle);
+    if ($pos === false) {
+        return 0;
+    }
+    $tail = substr($src, $pos + strlen($needle), 80);
+    $num  = '';
+    for ($i = 0, $n = strlen($tail); $i < $n; $i++) {
+        $c = $tail[$i];
+        if ($c >= '0' && $c <= '9') {
+            $num .= $c;
+        } elseif ($num !== '') {
+            break;
+        }
+    }
+    return (int) $num;
+}
+
+/** وضعیت چهار فایل فول آرشیو روی هاست (اندازه، زمان تغییر، نسخه‌ی داخل متن) — تا «کدام فایل جایگزین نشده» معلوم شود */
+function bmfa_file_lines() {
+    $base  = dirname(__DIR__);
+    $files = [
+        'index.php'            => [$base . '/index.php', '$bmfa_expect'],
+        'core/api.php'         => [__FILE__, "define('BMFA_API_VERSION'"],
+        'core/fullarchive.php' => [__DIR__ . '/fullarchive.php', 'function bmfa_version()'],
+        'assets/app.js'        => [$base . '/assets/app.js', 'BMFA_APP_VERSION'],
+    ];
+    $lines = [];
+    foreach ($files as $label => $info) {
+        list($path, $needle) = $info;
+        if (!is_file($path)) {
+            $lines[] = ['label' => $label, 'text' => 'پیدا نشد!', 'state' => 'error'];
+            continue;
+        }
+        $src  = (string) @file_get_contents($path);
+        $ver  = $src === '' ? -1 : bmfa_marker_version($src, $needle);
+        $text = number_format(filesize($path)) . ' بایت · تغییر: ' . date('Y-m-d H:i', (int) filemtime($path)) . ' · ';
+        if ($ver < 0) {
+            $text .= 'خواندنی نبود';
+            $state = 'warn';
+        } elseif ($ver === 0) {
+            $text .= 'نسخه‌ی قدیمی (بدون شماره)';
+            $state = 'error';
+        } else {
+            $text .= 'نسخه ' . $ver . ($ver < BMFA_API_VERSION ? ' — قدیمی، لازم: ' . BMFA_API_VERSION : ' ✓');
+            $state = $ver < BMFA_API_VERSION ? 'error' : 'ok';
+        }
+        $lines[] = ['label' => $label, 'text' => $text, 'state' => $state];
+    }
+    return $lines;
+}
+
+/** گزارش این‌که درخواست چگونه به PHP رسیده (برای وقتی نام عملیات نمی‌رسد) — خطوط به سبک عیب‌یابی */
+function bmfa_env_lines() {
+    $res   = bmfa_resolve_action();
+    $lines = [];
+    $self  = (string) ($_SERVER['SCRIPT_NAME'] ?? '');
+    $lines[] = ['label' => 'درخواست', 'text' => strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? '?')) . ' ' . bmfa_show($_SERVER['REQUEST_URI'] ?? '', 160) . ' → ' . ($self !== '' ? $self : '?') . (defined('BMFA_VIA_INDEX') ? ' (از index.php به core/api.php سپرده شد)' : ''), 'state' => 'info'];
+    $qs = [];
+    foreach (['QUERY_STRING', 'REDIRECT_QUERY_STRING'] as $key) {
+        if (isset($_SERVER[$key])) {
+            $qs[] = $key . ' = ' . bmfa_show($_SERVER[$key], 160);
+        }
+    }
+    $lines[] = ['label' => 'رشته‌ی پرس‌وجو', 'text' => $qs ? implode(' · ', $qs) : 'QUERY_STRING در $_SERVER نیست', 'state' => 'info'];
+    $lines[] = ['label' => '$_GET', 'text' => bmfa_show_map($_GET), 'state' => 'info'];
+    $lines[] = ['label' => '$_POST', 'text' => bmfa_show_map($_POST), 'state' => 'info'];
+    $raw = bmfa_raw_input();
+    $lines[] = ['label' => 'بدنه', 'text' => 'Content-Type: ' . (bmfa_content_type() !== '' ? bmfa_show(bmfa_content_type(), 80) : 'ندارد') . ' · ' . strlen($raw) . ' بایت' . ($raw !== '' ? ' · ' . bmfa_show($raw, 160) : '') . ' · JSON: ' . (bmfa_body() ? implode(',', array_keys(bmfa_body())) : 'نه'), 'state' => 'info'];
+    $header = $_SERVER['HTTP_X_BMFA_ACTION'] ?? ($_SERVER['REDIRECT_HTTP_X_BMFA_ACTION'] ?? null);
+    $lines[] = ['label' => 'هدر X-BMFA-Action', 'text' => $header === null ? 'نرسید' : bmfa_show($header), 'state' => 'info'];
+    $cand = [];
+    foreach ($res['candidates'] as $source => $value) {
+        $cand[] = $source . ' = ' . bmfa_show($value);
+    }
+    $known = in_array($res['action'], bmfa_actions(), true);
+    $lines[] = ['label' => 'نام عملیات', 'text' => ($cand ? implode(' · ', $cand) : 'در هیچ‌کدام از راه‌ها نیامده') . ' ⇒ «' . $res['action'] . '» از ' . $res['source'] . ($res['odd'] ? ' — مقدارهای بی‌معنی: ' . implode('، ', array_keys($res['odd'])) : ''), 'state' => $known ? ($res['odd'] ? 'warn' : 'ok') : 'error'];
+    $lines[] = ['label' => 'PHP', 'text' => PHP_VERSION . ' (' . PHP_SAPI . ') · ' . bmfa_show($_SERVER['SERVER_SOFTWARE'] ?? '?', 60) . ' · filter.default=' . bmfa_ini('filter.default') . ' · auto_prepend_file=' . bmfa_ini('auto_prepend_file') . ' · variables_order=' . bmfa_ini('variables_order') . ' · request_order=' . bmfa_ini('request_order') . ' · opcache.enable=' . bmfa_ini('opcache.enable') . ' · opcache.validate_timestamps=' . bmfa_ini('opcache.validate_timestamps') . ' · opcache.revalidate_freq=' . bmfa_ini('opcache.revalidate_freq'), 'state' => 'info'];
+    $pcre = function_exists('preg_replace') && @preg_replace('/[^a-z_]/', '', 'st-ats!') === 'stats';
+    $lines[] = ['label' => 'PCRE', 'text' => $pcre ? 'سالم' : 'preg_replace درست کار نمی‌کند' . (function_exists('preg_last_error') ? ' (کد ' . preg_last_error() . ')' : ''), 'state' => $pcre ? 'ok' : 'error'];
+    foreach (bmfa_file_lines() as $line) {
+        $lines[] = $line;
+    }
+    return $lines;
+}
+
+$bmfa_res = bmfa_resolve_action();
+$action   = $bmfa_res['action'];
+$is_post  = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
+$writes   = ['plan', 'step', 'finish', 'enrich', 'probe', 'send', 'reset'];
+
+if ($action === 'env') { // گزارش محیط درخواست — پیش از وردپرس، تا همیشه جواب بدهد
+    bmfa_json(['status' => 'ok', 'action' => $action, 'via' => $bmfa_res['source'], 'version' => BMFA_API_VERSION, 'lines' => bmfa_env_lines()]);
+}
+if (!in_array($action, bmfa_actions(), true)) {
+    $odd = $bmfa_res['odd'];
+    bmfa_fail('input', 'عملیات ناشناخته: «' . $action . '» (' . ($odd ? 'مقدار رسیده: ' . bmfa_show(reset($odd)) . ' از ' . key($odd) : 'نامی نرسید') . ') — در فهرست زیر آمده که درخواست چگونه به سرور رسیده و کدام فایل‌ها هم‌نسخه‌اند؛ همین فهرست را گزارش کنید.', ['unknown_action' => true, 'version' => BMFA_API_VERSION, 'lines' => bmfa_env_lines()]);
+}
 if (in_array($action, $writes, true) && !$is_post) {
     bmfa_fail('method', 'این عملیات فقط با POST انجام می‌شود.');
 }
@@ -176,7 +466,7 @@ function bmfa_filters() {
 
 switch ($action) {
     case 'stats':
-        bmfa_json(['status' => 'ok', 'stats' => bmfa_stats(), 'kinds' => bmfa_kinds(), 'index_url' => bmfa_index_url(), 'postsaz' => $bm_has_postsaz, 'version' => BMFA_API_VERSION, 'lib' => function_exists('bmfa_version') ? bmfa_version() : 1]);
+        bmfa_json(['status' => 'ok', 'stats' => bmfa_stats(), 'kinds' => bmfa_kinds(), 'index_url' => bmfa_index_url(), 'postsaz' => $bm_has_postsaz, 'version' => BMFA_API_VERSION, 'lib' => function_exists('bmfa_version') ? bmfa_version() : 1, 'via' => $bmfa_res['source']]);
         // no break — bmfa_json exits
 
     case 'plan':
@@ -325,9 +615,17 @@ switch ($action) {
 
     case 'diag':
         $diag = bmfa_diag();
-        bmfa_json(['status' => 'ok', 'ok' => $diag['ok'], 'lines' => $diag['lines']]);
+        // اول: نام عملیات از کدام راه رسید + هم‌نسخه بودن چهار فایل روی هاست (تا مشکل انتقال/آپلود همین‌جا دیده شود)
+        $head = [['label' => 'ورودی', 'text' => 'نام عملیات از «' . $bmfa_res['source'] . '» خوانده شد' . ($bmfa_res['odd'] ? ' — در این راه‌ها مقدار بی‌معنی رسیده بود: ' . implode('، ', array_keys($bmfa_res['odd'])) . ' (اگر همیشه این‌طور است، هاست مقدار پارامترها را خراب می‌کند؛ صفحه با راه‌های دیگر کار می‌کند)' : ' (' . count($bmfa_res['candidates']) . ' راه رسید)'), 'state' => $bmfa_res['odd'] ? 'warn' : 'ok']];
+        $files = bmfa_file_lines();
+        foreach ($files as $line) {
+            if ($line['state'] === 'error') {
+                $diag['ok'] = false;
+            }
+        }
+        bmfa_json(['status' => 'ok', 'ok' => $diag['ok'], 'lines' => array_merge($head, $files, $diag['lines'])]);
         // no break
 
-    default:
-        bmfa_fail('input', 'عملیات ناشناخته: «' . $action . '» — اگر این دکمه در صفحه هست ولی سرور آن را نمی‌شناسد، فایل full-archive/core/api.php روی هاست قدیمی است؛ نسخه‌ی جدید را در پوشه‌ی core آپلود کنید.');
+    default: // به این‌جا نمی‌رسد (نام‌های ناشناخته بالاتر، پیش از بارگذاری وردپرس، جواب گرفته‌اند)
+        bmfa_fail('input', 'عملیات ناشناخته: «' . $action . '»', ['unknown_action' => true, 'version' => BMFA_API_VERSION, 'lines' => bmfa_env_lines()]);
 }

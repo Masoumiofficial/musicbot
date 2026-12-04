@@ -1,10 +1,11 @@
 /**
  * فول آرشیو — منطق صفحه (jQuery)
  *  - همگام‌سازی فهرست با نقشه‌ی سایت مبدأ (plan → step × n → finish) با نوار پیشرفت و امکان توقف
- *  - فیلتر / جست‌وجو / صفحه‌بندی فهرست (core/api.php?action=list)
+ *  - فیلتر / جست‌وجو / صفحه‌بندی فهرست (index.php?bmfa=list → core/api.php)
  *  - ارسال تکی، انتخاب‌شده‌ها، ناموفق‌ها و «همه‌ی ارسال‌نشده‌های فیلتر جاری» با پنجره‌ی پیشرفت
  *  - بررسی یک آیتم (probe) و خواندن فهرست‌های یک هنرمند از مبدأ (enrich)
  */
+// BMFA_APP_VERSION 4 — شماره‌ی نسخه‌ی این فایل؛ core/api.php آن را از متن فایل می‌خواند (باید با BMFA_API_VERSION یکی باشد)
 (function ($) {
     "use strict";
 
@@ -66,8 +67,9 @@
         return fa(jy) + "/" + fa(("0" + jm).slice(-2)) + "/" + fa(("0" + jd).slice(-2));
     }
     /*
-     * همه‌ی درخواست‌ها POST با بدنه‌ی JSON هستند (نه فرم): نام عملیات در پارامتر bmfa آدرس، در بدنه و در هدر X-BMFA-Action —
-     * سه راه، تا فایروال/بازنویسی هاست نتواند آن را خالی کند. اگر index.php پاسخ JSON نداد (مثلاً 404 یا صفحه‌ی HTML)، یک بار با core/api.php تکرار می‌شود.
+     * همه‌ی درخواست‌ها POST با بدنه‌ی JSON هستند (نه فرم): نام عملیات در پارامتر bmfa آدرس، در یک کلید بی‌مقدار (bmfa_<نام>؛ برای هاستی که
+     * «مقدار» پارامترها را خراب می‌کند)، در بدنه و در هدر X-BMFA-Action — چهار راه، تا فایروال/بازنویسی هاست نتواند همه را خالی کند؛ سرور اولین راه
+     * سالم را برمی‌دارد. اگر index.php پاسخ JSON نداد (مثلاً 404 یا صفحه‌ی HTML)، یک بار با core/api.php تکرار می‌شود.
      * method فقط برای سازگاری نگه داشته شده (سرور برای خواندنی‌ها GET را هم می‌پذیرد).
      */
     function api(action, data, method, timeout, endpoint) {
@@ -76,7 +78,7 @@
         return new Promise(function (resolve) {
             $.ajax({
                 type: "POST",
-                url: base + (base.indexOf("?") >= 0 ? "&" : "?") + "bmfa=" + encodeURIComponent(action),
+                url: base + (base.indexOf("?") >= 0 ? "&" : "?") + "bmfa=" + encodeURIComponent(action) + "&bmfa_" + action + "=1",
                 data: JSON.stringify(payload),
                 contentType: "application/json; charset=utf-8",
                 processData: false,
@@ -173,8 +175,24 @@
         return api("stats").then(function (res) {
             checkCore(res);
             if (res.status === "ok") renderStats(res.stats);
+            else showServerReport(res);
             return res;
         });
+    }
+    // سرور نام عملیات را نشناخت (یا خطای دیگری با گزارش «lines» داد): گزارش محیط درخواست در کارت همگام‌سازی نشان داده می‌شود
+    function showServerReport(res, title) {
+        if (!res || res.status === "ok" || !res.lines || !res.lines.length) return false;
+        if (!state.syncing) {
+            $("#syncCard").prop("hidden", false);
+            $("#syncStop").prop("hidden", true);
+            $("#syncBar").css("width", "0%");
+            $("#syncTitle").text(title || (res.unknown_action ? "سرور نام عملیات را نمی‌فهمد" : "خطای سرور"));
+            $("#syncCurrent").text(res.message || "");
+        }
+        const lines = res.lines.slice();
+        if (state.coreStale) lines.unshift({label: "توجه", text: state.coreStale, state: "error"});
+        showSyncDetail(lines, "error", res.unknown_action ? "این فهرست نشان می‌دهد درخواست چگونه به PHP رسیده و کدام فایل‌ها روی هاست هم‌نسخه‌اند — همین را کپی و گزارش کنید:" : "");
+        return true;
     }
 
     /* ---------- فهرست ---------- */
@@ -311,7 +329,7 @@
         $("#postList").addClass("is-busy");
         return api("list", f).then(function (res) {
             $("#postList").removeClass("is-busy");
-            if (res.status !== "ok") { toast("error", "فهرست خوانده نشد", res.message); return res; }
+            if (res.status !== "ok") { toast("error", "فهرست خوانده نشد", res.message); showServerReport(res); return res; }
             renderList(res);
             writeUrl();
             return res;
@@ -468,6 +486,14 @@
         $("#syncCurrent").text("بررسی نسخه‌ی فایل‌های سرور...");
         $("#syncStop").prop("hidden", false).prop("disabled", false).text("توقف بعد از فایل جاری");
         const st = await api("stats");
+        if (st.status !== "ok") {
+            // خودِ stats جواب نداد (مثلاً سرور نام عملیات را نشناخت): شروع نکردن و نشان دادن گزارش سرور
+            $("#syncTitle").text(st.unknown_action ? "سرور نام عملیات را نمی‌فهمد" : "به‌روزرسانی انجام نشد");
+            $("#syncCurrent").text("خطا: " + st.message + (st.stray ? " — خروجی ناخواسته‌ی PHP: " + st.stray : ""));
+            if (!showServerReport(st)) showSyncDetail(state.coreStale ? [{label: "توجه", text: state.coreStale, state: "error"}] : [], "error");
+            finishSyncUi();
+            return;
+        }
         if (checkCore(st)) {
             // فایل‌های core قدیمی‌اند: شروع نکردن بهتر از خطاهای گنگ است
             $("#syncTitle").text("به‌روزرسانی انجام نشد");
@@ -542,7 +568,7 @@
         if (outro) $box.append('<li class="sync-detail-intro">' + esc(outro) + "</li>");
         $box.prop("hidden", false);
     }
-    // عیب‌یابی اتصال سرور به سایت مبدأ (core/api.php?action=diag) — نتیجه در همان کارت همگام‌سازی
+    // عیب‌یابی اتصال سرور به سایت مبدأ (index.php?bmfa=diag) — نتیجه در همان کارت همگام‌سازی
     async function runDiag() {
         if (state.syncing) return;
         state.syncing = true;
@@ -556,7 +582,7 @@
         const res = await api("diag", {}, "POST", 300000);
         if (res.status !== "ok") {
             $("#syncCurrent").text("عیب‌یابی انجام نشد: " + res.message + (res.stray ? " — " + res.stray : ""));
-            if (state.coreStale) showSyncDetail([{label: "توجه", text: state.coreStale, state: "error"}], "error");
+            if (!showServerReport(res) && state.coreStale) showSyncDetail([{label: "توجه", text: state.coreStale, state: "error"}], "error");
         } else {
             $("#syncBar").css("width", "100%");
             $("#syncCurrent").text(res.ok ? "نقشه‌ی سایت مبدأ از این سرور خوانده می‌شود؛ حالا «به‌روزرسانی فهرست» را بزنید." : "نقشه‌ی سایت مبدأ از این سرور خوانده نمی‌شود — جزئیات:");
