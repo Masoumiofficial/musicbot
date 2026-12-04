@@ -110,9 +110,9 @@ $postsaz = [
             'module'     => 'single',
             'title'      => 'دانلود پادکست {song} از {artist}',
             'content'    => ['fa' => 'دانلود پادکست جدید', 'en' => 'Download New Podcast'],
-            'dir'        => 'podcast',
-            'categories' => [3],      // دسته‌ی پادکست در سایت نیست؛ فعلاً «آهنگ»
-            'acf_type'   => 'mp3',
+            'dir'          => 'podcast',
+            'category_slug' => 'podcast', // دسته‌ی موجود با این نامک؛ لینک متن و دسته‌ی اصلی از وردپرس resolve می‌شوند
+            'acf_type'     => 'mp3',
             'acf_match'  => ['پادکست', 'podcast'],
             'acf'        => [],
             'metas'      => [],
