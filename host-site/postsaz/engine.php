@@ -72,6 +72,16 @@ function ps_module_type($module) {
     return !empty($types) ? reset($types) : null;
 }
 
+/** دسته‌های پیش‌فرض یک نوع؛ برای category_slug فقط همان دسته‌ی موجود انتخاب می‌شود و هیچ ترمی ساخته نمی‌شود */
+function ps_type_category_ids(array $type) {
+    $slug = isset($type['category_slug']) ? sanitize_title((string) $type['category_slug']) : '';
+    if ($slug !== '') {
+        $term = get_term_by('slug', $slug, 'category');
+        return ($term && !is_wp_error($term) && !empty($term->term_id)) ? [(int) $term->term_id] : [];
+    }
+    return array_values(array_unique(array_filter(array_map('intval', (array) (isset($type['categories']) ? $type['categories'] : [])))));
+}
+
 /** کلید تب پنل برای یک نوع: تب جداگانه (tab در config) یا تب عمومی «تک‌آهنگ»/ماژول */
 function ps_type_tab(array $type) {
     if ($type['module'] === 'single') {
@@ -590,7 +600,7 @@ function ps_description(array $type, array $vars, $default) {
 function ps_duplicate_message($duplicate, array $type) {
     $message = 'پستی با همین عنوان وجود دارد (ID ' . (int) $duplicate . ' «' . get_the_title($duplicate) . '»): ' . get_permalink($duplicate)
         . ' — ویرایش: ' . admin_url('post.php?post=' . (int) $duplicate . '&action=edit');
-    $categories = isset($type['categories']) ? array_map('intval', (array) $type['categories']) : [];
+    $categories = ps_type_category_ids($type);
     if (!empty($categories) && !has_category($categories[0], $duplicate)) {
         $term = get_term($categories[0], 'category');
         if ($term && !is_wp_error($term)) {
@@ -602,12 +612,14 @@ function ps_duplicate_message($duplicate, array $type) {
 
 /** لینک آرشیو نوع (دسته‌ی اصلی) برای لینک اول متن پست */
 function ps_type_archive_link(array $type) {
-    $categories = isset($type['categories']) ? (array) $type['categories'] : [];
-    foreach ($categories as $category_id) {
+    foreach (ps_type_category_ids($type) as $category_id) {
         $link = get_category_link((int) $category_id);
         if (is_string($link) && $link !== '') {
             return $link;
         }
+    }
+    if (!empty($type['category_slug'])) {
+        return home_url('/' . trim(sanitize_title((string) $type['category_slug']), '/') . '/');
     }
     return ps_site_url();
 }
@@ -724,11 +736,17 @@ function ps_apply_seo($post_id, $title, $description, array $keywords) {
  * دسته‌ی اول خروجی = دسته‌ی اصلی (اولین دسته‌ی پیش‌فرض نوع که انتخاب شده باشد)
  */
 function ps_selected_categories(array $type) {
-    $defaults = array_map('intval', (array) (isset($type['categories']) ? $type['categories'] : []));
-    $chosen   = array_map('intval', (array) ps_in('categories', []));
+    $defaults = ps_type_category_ids($type);
+    if (!empty($type['category_slug']) && empty($defaults)) {
+        return []; // دسته‌ی دارای نامک اختصاصی الزامی است؛ نبودش نباید با دسته‌ی دیگری جبران شود
+    }
+    $chosen = array_map('intval', (array) ps_in('categories', []));
 
     if (empty(array_filter($chosen))) {
         $chosen = array_merge($defaults, array_map('intval', (array) ps_cfg('extra_categories', [])));
+    }
+    if (!empty($type['category_slug'])) {
+        $chosen = array_merge($defaults, $chosen); // نامک Madahi همیشه دسته‌ی اصلی می‌ماند، حتی اگر فرم دسته‌ی دیگری فرستاد
     }
 
     $valid = [];
@@ -1219,6 +1237,9 @@ function ps_run_single() {
     $type = ps_type(ps_text('type'));
     if (!$type || $type['module'] !== 'single') {
         return ps_fail($report, 'نوع اثر نامعتبر است.');
+    }
+    if (!empty($type['category_slug']) && empty(ps_type_category_ids($type))) {
+        return ps_fail($report, 'دسته‌ی موجود با نامک «' . sanitize_title((string) $type['category_slug']) . '» پیدا نشد؛ نامک دسته را بررسی کنید. هیچ دسته‌ای به‌صورت خودکار ساخته نمی‌شود.');
     }
     $want_publish = ps_in('post_status') !== 'draft';
 

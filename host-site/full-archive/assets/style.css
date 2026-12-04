@@ -150,7 +150,7 @@ button{cursor:pointer}
 .item-status.ok{color:#0b9b70}.item-status.exists{color:#6b7280}.item-status.error{color:var(--danger)}.item-status.ready{color:var(--primary)}.item-status.skip{color:var(--amber)}
 .item-kind{display:inline-block;padding:1px 8px;border-radius:7px;background:#eef1f6;color:#5b6a84;font-size:9.5px;border:1px dashed #d4dbe7}
 .item-kind.sure{border-style:solid;background:#fff}
-.item-kind.k-video{color:#7c3aed}.item-kind.k-album{color:#0f766e}.item-kind.k-podcast{color:#c2410c}.item-kind.k-remix{color:#be185d}.item-kind.k-track,.item-kind.k-playlist{color:#64748b}
+.item-kind.k-video{color:#7c3aed}.item-kind.k-album{color:#0f766e}.item-kind.k-podcast{color:#c2410c}.item-kind.k-remix{color:#be185d}.item-kind.k-madahi{color:#7e22ce}.item-kind.k-track,.item-kind.k-playlist{color:#64748b}
 .item-main h3{font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
 .item-note{display:block;color:var(--muted);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .post-item.st-failed .item-note{color:#b91c1c}

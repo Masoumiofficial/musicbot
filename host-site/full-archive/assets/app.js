@@ -5,7 +5,7 @@
  *  - ارسال تکی، انتخاب‌شده‌ها، ناموفق‌ها و «همه‌ی ارسال‌نشده‌های فیلتر جاری» با پنجره‌ی پیشرفت
  *  - بررسی یک آیتم (probe) و خواندن فهرست‌های یک هنرمند از مبدأ (enrich)
  */
-// BMFA_APP_VERSION 4 — شماره‌ی نسخه‌ی این فایل؛ core/api.php آن را از متن فایل می‌خواند (باید با BMFA_API_VERSION یکی باشد)
+// BMFA_APP_VERSION 5 — شماره‌ی نسخه‌ی این فایل؛ core/api.php آن را از متن فایل می‌خواند (باید با BMFA_API_VERSION یکی باشد)
 (function ($) {
     "use strict";
 
@@ -15,15 +15,16 @@
     const API = cfg.pageUrl || "index.php";
     const API_FALLBACK = cfg.apiUrl || "core/api.php";
     const KINDS = $.extend({"": "تک‌آهنگ؟"}, cfg.kinds || {});
-    const KIND_ICONS = {music: "♪", "": "♪", video: "▶", album: "▤", podcast: "◉", remix: "⟳", track: "▫", playlist: "≡"};
+    const KIND_ICONS = {music: "♪", "": "♪", video: "▶", album: "▤", podcast: "◉", remix: "⟳", madahi: "☾", track: "▫", playlist: "≡"};
     // مهلت هر ارسال (مثل آرشیو هنرمندان): ویدیو/آلبوم/پادکست طولانی‌ترند
-    const SEND_TIMEOUTS = {music: 600000, "": 600000, video: 1500000, album: 1800000, podcast: 900000, remix: 600000, track: 600000, playlist: 600000};
+    const SEND_TIMEOUTS = {music: 600000, "": 600000, video: 1500000, album: 1800000, podcast: 900000, remix: 600000, madahi: 600000, track: 600000, playlist: 600000};
     const LOADER_TEXTS = {
         music: "لطفاً تا پایان عملیات صفحه را نبندید...",
         video: "کیفیت‌های ویدیو به هاست دانلود منتقل می‌شوند؛ ممکن است چند دقیقه طول بکشد — صفحه را نبندید...",
         album: "صفحه‌ی آلبوم و صفحه‌ی هر قطعه خوانده می‌شود و فایل‌ها به هاست دانلود منتقل می‌شوند؛ ممکن است چند دقیقه طول بکشد — صفحه را نبندید...",
         podcast: "فایل‌های 320/128 پادکست به هاست دانلود منتقل می‌شوند؛ پادکست‌های طولانی چند دقیقه طول می‌کشند — صفحه را نبندید...",
-        remix: "فایل‌های 320/128 ریمیکس به هاست دانلود منتقل می‌شوند — صفحه را نبندید..."
+        remix: "فایل‌های 320/128 ریمیکس به هاست دانلود منتقل می‌شوند — صفحه را نبندید...",
+        madahi: "فایل‌های 320/128 نوحه (مداحی) به هاست دانلود منتقل می‌شوند — صفحه را نبندید..."
     };
 
     const state = {
@@ -132,7 +133,7 @@
         $("#statPending").text(fa(stats.pending));
         $("#statFailed").text(fa((stats.status && stats.status.failed) || 0));
         const chips = [];
-        const order = ["music", "video", "album", "podcast", "remix", "track", "playlist"];
+        const order = ["music", "video", "album", "podcast", "remix", "madahi", "track", "playlist"];
         const counts = $.extend({}, stats.kind || {});
         counts.music = (counts.music || 0) + (counts[""] || 0);
         order.forEach(function (k) {

@@ -22,7 +22,7 @@ if (!function_exists('bmfa_table')) {
      * (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شوند، به‌جای خطای گنگ «action ناشناخته» پیام روشن داده می‌شود)
      */
     function bmfa_version() {
-        return 4;
+        return 5;
     }
 
     function bmfa_table() {
@@ -43,6 +43,7 @@ if (!function_exists('bmfa_table')) {
             'album'    => 'آلبوم',
             'podcast'  => 'پادکست',
             'remix'    => 'ریمیکس',
+            'madahi'   => 'مداحی / نوحه',
             'track'    => 'قطعه‌ی آلبوم',
             'playlist' => 'پلی‌لیست',
         ];
@@ -1082,7 +1083,7 @@ if (!function_exists('bmfa_table')) {
         if ($row->artist_slug !== '' && $row->artist_slug !== '-') {
             $hints['artist_en'] = bmfa_slug_words((string) $row->artist_slug);
         }
-        $forced = ((int) $row->sure === 1 && in_array((string) $row->kind, ['video', 'album', 'podcast', 'remix'], true)) ? (string) $row->kind : '';
+        $forced = ((int) $row->sure === 1 && in_array((string) $row->kind, ['video', 'album', 'podcast', 'remix', 'madahi'], true)) ? (string) $row->kind : '';
         $result = bm_send_import((string) $row->url, $hints, (bool) $same_title, $forced);
         if ($forced !== '' && $result['status'] === 'error' && in_array($result['reason'], ['nofile', 'tracks', 'kind'], true)) {
             // نوعِ فهرست هنرمند با صفحه نخواند (مثلاً «ویدیو»یی که فقط mp3 دارد): یک بار با تشخیص خودِ صفحه
@@ -1093,7 +1094,7 @@ if (!function_exists('bmfa_table')) {
             $result['title'] = trim($row->artist . ' – ' . $row->song, ' –');
         }
         if ($result['status'] === 'ok' || $result['status'] === 'exists') {
-            if ($row->artist === '' && !empty($result['title']) && preg_match('/^دانلود\s+(?:آهنگ|ریمیکس|مداحی|پادکست|موزیک[\s\x{200C}]*وید[یئ]و|آلبوم)\s+(.+?)\s+از\s+(.+)$/u', (string) $result['title'], $m)) {
+            if ($row->artist === '' && !empty($result['title']) && preg_match('/^دانلود\s+(?:آهنگ|ریمیکس|مداحی|پادکست|نوحه\s+\(مداحی\)\s+جدید|موزیک[\s\x{200C}]*وید[یئ]و|آلبوم)\s+(.+?)\s+از\s+(.+)$/u', (string) $result['title'], $m)) {
                 $result['song_fa']   = trim($m[1]);
                 $result['artist_fa'] = trim($m[2]);
             }

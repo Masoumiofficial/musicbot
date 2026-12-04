@@ -1332,18 +1332,27 @@ function bm_source_kind_label($kind) {
         'music'    => 'تک‌آهنگ',
         'podcast'  => 'پادکست',
         'remix'    => 'ریمیکس',
+        'madahi'   => 'مداحی / نوحه',
         'track'    => 'قطعه‌ی داخل آلبوم',
     ];
     return isset($labels[$kind]) ? $labels[$kind] : '';
 }
 
 /**
- * زیرنوع صفحه‌ی تک‌آهنگ از ژانر صفحه: پادکست (ژانر «پادکست» / نامک genre/podcast) یا ریمیکس (ژانر «ریمیکس») — وگرنه ''
- * (سایت مبدأ پادکست و ریمیکس را هم «آهنگ» نشان می‌دهد؛ فقط ژانر و فهرست‌های /category/podcasts و /category/remix فرق دارند)
+ * زیرنوع صفحه‌ی music از ژانر: /genre/religious و برچسب‌های مذهبی/اسلامی/نوحه/مداحی → madahi؛ پادکست → podcast، ریمیکس → remix؛ وگرنه ''
+ * سایت مبدأ این صفحه‌ها را از نظر نوع پایه «آهنگ» می‌بیند؛ genre_slug مسیر ثبت دسته‌بندی‌شده را تعیین می‌کند.
  */
 function bm_source_subkind(array $result) {
+    $page_kind = isset($result['kind']) ? (string) $result['kind'] : '';
+    if ($page_kind !== '' && $page_kind !== 'music') {
+        return '';
+    }
     $slug  = strtolower(isset($result['genre_slug']) ? (string) $result['genre_slug'] : '');
     $style = isset($result['style']) ? (string) $result['style'] : '';
+    if (in_array($slug, ['religious', 'islamic', 'madahi', 'nohe', 'noheh', 'noha'], true)
+        || preg_match('/مذهبی|اسلامی|نوحه|مداحی|religious|islamic|madahi|noheh?|noha/iu', $style)) {
+        return 'madahi';
+    }
     if ($slug === 'podcast' || $slug === 'podcasts' || preg_match('/پادکست|podcast/iu', $style)) {
         return 'podcast';
     }

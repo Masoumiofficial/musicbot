@@ -46,7 +46,7 @@ require_once $bm_wp_load;
 require_once __DIR__ . '/core/fullarchive.php';
 
 /* ---- هم‌نسخه بودن فایل‌های پوشه‌ی core (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شده باشند) ---- */
-$bmfa_expect     = 4; // باید با bmfa_version() در core/fullarchive.php و BMFA_API_VERSION در core/api.php یکی باشد
+$bmfa_expect     = 5; // باید با bmfa_version() در core/fullarchive.php و BMFA_API_VERSION در core/api.php یکی باشد
 $bmfa_lib_ver    = function_exists('bmfa_version') ? (int) bmfa_version() : 1;
 $bmfa_api_file   = __DIR__ . '/core/api.php';
 $bmfa_api_src    = is_file($bmfa_api_file) ? (string) @file_get_contents($bmfa_api_file) : '';
@@ -119,8 +119,8 @@ window.bmfaConfig = <?php echo wp_json_encode([
         <div class="hero-content">
             <span class="eyebrow">FULL ARCHIVE</span>
             <h1>فول آرشیو — همه‌ی آثار سایت مبدأ</h1>
-            <p>فهرست کامل پست‌های سایت مبدأ (تک‌آهنگ، موزیک ویدیو، آلبوم، پادکست، ریمیکس) از نقشه‌ی سایت آن خوانده و این‌جا نگه داشته می‌شود؛
-               هر پست را می‌توانید تکی یا دسته‌ای به سایت خودتان بفرستید. تک‌آهنگ‌ها با ربات و بقیه با موتور پست‌ساز ثبت می‌شوند.</p>
+            <p>فهرست کامل پست‌های سایت مبدأ (تک‌آهنگ، موزیک ویدیو، آلبوم، پادکست، ریمیکس، مداحی/نوحه) از نقشه‌ی سایت آن خوانده و این‌جا نگه داشته می‌شود؛
+               هر پست را می‌توانید تکی یا دسته‌ای به سایت خودتان بفرستید. تک‌آهنگ‌ها با ربات و مداحی، ویدیو، آلبوم، پادکست و ریمیکس با موتور پست‌ساز ثبت می‌شوند.</p>
             <div class="hero-actions">
                 <button type="button" class="hero-btn primary" id="syncBtn"><i>⟳</i> به‌روزرسانی فهرست</button>
                 <button type="button" class="hero-btn" id="rebuildBtn" title="همه‌ی فایل‌های نقشه دوباره خوانده می‌شوند (وضعیت ارسال‌ها حفظ می‌شود)"><i>⚙</i> خواندن کامل از نو</button>
@@ -213,6 +213,7 @@ window.bmfaConfig = <?php echo wp_json_encode([
                 <option value="album">آلبوم</option>
                 <option value="podcast">پادکست</option>
                 <option value="remix">ریمیکس</option>
+                <option value="madahi">مداحی / نوحه</option>
                 <option value="other">قطعه‌ی آلبوم / پلی‌لیست</option>
             </select>
             <select id="fStatus" class="select">

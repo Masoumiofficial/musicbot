@@ -467,7 +467,7 @@ function bm_fetch_source($url, $api_url = '') {
         }
         if ($out['ok'] && is_array($out['result'])) {
             // نام‌ها و متن ترانه‌ای که در API خالی است از صفحه پر می‌شود
-            foreach (['song', 'artist', 'song_en', 'artist_en', 'image', 'matnmusic', 'mood', 'style', 'songwriter', 'composer', 'regulator', 'mix'] as $key) {
+            foreach (['song', 'artist', 'song_en', 'artist_en', 'image', 'matnmusic', 'mood', 'style', 'genre_slug', 'songwriter', 'composer', 'regulator', 'mix'] as $key) {
                 if (trim((string) ($data[$key] ?? '')) === '' && !empty($out['result'][$key])) {
                     $data[$key] = $out['result'][$key];
                 }
@@ -1723,13 +1723,15 @@ function bm_build_post_content($args = []) {
     $song        = $args['song'] ?? '';
     $artist_en   = $args['artist_en'] ?? '';
     $song_en     = $args['song_en'] ?? '';
-    $music_url   = $args['music_url'] ?? '';
-    $singer_link = $args['singer_link'] ?? '';
+    $music_url      = $args['music_url'] ?? '';
+    $music_label    = isset($args['music_label']) && (string) $args['music_label'] !== '' ? (string) $args['music_label'] : 'دانلود آهنگ جدید';
+    $music_label_en = isset($args['music_label_en']) && (string) $args['music_label_en'] !== '' ? (string) $args['music_label_en'] : 'Download New Music';
+    $singer_link    = $args['singer_link'] ?? '';
     // چند هنرمند: [['name' => نام, 'link' => لینک آرشیو], ...] (خروجی bm_get_artist_terms)
     $artists     = (isset($args['artists']) && is_array($args['artists'])) ? $args['artists'] : [];
 
-    // لینک آهنگ جدید (بدون دامنه: /music/ — بخش «لینک‌های داخلی بدون دامنه»)
-    $music_html = '<strong>دانلود آهنگ جدید</strong>';
+    // لینک دسته‌ی نوع اثر (برای آهنگ عادی /music/، برای مداحی آرشیو دسته‌ی موجود /madahi/)
+    $music_html = '<strong>' . esc_html($music_label) . '</strong>';
     if ($music_url !== '') {
         $music_html = '<a href="' . esc_url(bm_relative_url($music_url)) . '">' . $music_html . '</a>';
     }
@@ -1754,7 +1756,7 @@ function bm_build_post_content($args = []) {
 
     $html  = '<p dir="rtl" lang="fa" style="text-align: center;">' . $music_html . ' ' . $singer_html . ' به نام <strong>' . esc_html($song) . '</strong></p>';
     $html .= "\n\n\n";
-    $html .= '<p dir="ltr" lang="en" style="text-align: center;">Download New Music <strong>' . esc_html($artist_en) . '</strong> – <strong>' . esc_html($song_en) . '</strong></p>';
+    $html .= '<p dir="ltr" lang="en" style="text-align: center;">' . esc_html($music_label_en) . ' <strong>' . esc_html($artist_en) . '</strong> – <strong>' . esc_html($song_en) . '</strong></p>';
     $html .= "\n" . '<!--more-->';
 
     return $html;
@@ -1773,7 +1775,24 @@ if (empty($bm_fetch['ok']) || !is_array($bm_fetch['result'])) {
 
 $result        = $bm_fetch['result'];
 $bm_page_kind  = isset($result['kind']) ? (string) $result['kind'] : (string) $bm_fetch['kind']; // music | album | video | playlist | ''
+$bm_source_subkind = function_exists('bm_source_subkind') ? bm_source_subkind($result) : '';
+$bm_madahi_category_id = 0;
+if ($bm_source_subkind === 'madahi') {
+    $bm_madahi_category_id = function_exists('bm_category_id_by_slug')
+        ? bm_category_id_by_slug('madahi')
+        : 0;
+    if ($bm_madahi_category_id <= 0) {
+        $bm_category_error = 'ژانر مذهبی/religious شناسایی شد، اما دسته‌ی موجود با نامک madahi پیدا نشد. دسته‌ای ساخته نشد؛ نامک دسته را بررسی کنید.';
+        if (isset($GLOBALS['bm_auto_job']) && is_array($GLOBALS['bm_auto_job'])) {
+            $GLOBALS['bm_auto_job']['error'] = $bm_category_error;
+        }
+        exit('خطا: ' . $bm_category_error . bm_result_marker('error', ['reason' => 'category', 'message' => $bm_category_error]));
+    }
+}
 echo '<p>منبع داده: ' . ($bm_fetch['from'] === 'page' ? 'خودِ صفحه‌ی مبدأ' : 'API قدیمی') . '</p>';
+if ($bm_source_subkind === 'madahi') {
+    echo '<p>زیرنوع مبدأ: مداحی / نوحه (ژانر religious)</p>';
+}
 foreach ((array) $bm_fetch['notes'] as $bm_fetch_note) {
     echo '<p>' . esc_html($bm_fetch_note) . '</p>';
 }
@@ -1972,13 +1991,18 @@ $artist_terms = bm_get_artist_terms(
     !isset($bot_split_artists) || !empty($bot_split_artists)
 );
 
+$bm_music_category_url = $bm_source_subkind === 'madahi'
+    ? get_category_link($bm_madahi_category_id)
+    : trailingslashit($urlsite) . 'music/';
 $my_post_content = bm_build_post_content([
-    'artist'      => $artist,
-    'song'        => $song,
-    'artist_en'   => $artist_en,
-    'song_en'     => $song_en,
-    'music_url'   => trailingslashit($urlsite) . 'music/', // در متن پست بدون دامنه ذخیره می‌شود: /music/
-    'artists'     => $artist_terms['artists'],
+    'artist'         => $artist,
+    'song'           => $song,
+    'artist_en'      => $artist_en,
+    'song_en'        => $song_en,
+    'music_url'      => $bm_music_category_url,
+    'music_label'    => $bm_source_subkind === 'madahi' ? 'دانلود نوحه (مداحی) جدید' : 'دانلود آهنگ جدید',
+    'music_label_en' => $bm_source_subkind === 'madahi' ? 'Download New Noheh (Madahi)' : 'Download New Music',
+    'artists'        => $artist_terms['artists'],
 ]);
 
 /* -------------------------------------------------------
@@ -2053,21 +2077,23 @@ foreach ($meta_updates as $key => $value) {
  |  تگ فقط صفحه‌های آرشیو تکراری یا تک‌پستی می‌سازد که برای سئو ضرر دارد.
  * ------------------------------------------------------ */
 
-// دسته‌بندی بر اساس مسیر ارسال ($bot_source را auto.php = 'auto' و manual.php = 'manual' ست می‌کنند)
-//   خودکار (فید)              → فقط $cat_music
-//   دستی (robo.php و آرشیو)   → $cat_music؛ دسته‌ی منتخب فقط در صورت فعال بودن $cat_featured
-//   اگر منبع مشخص نبود، محافظه‌کارانه فقط $cat_music داده می‌شود تا «آثار منتخب» اشتباهی پر نشود.
+// دسته‌بندی: ژانر religious → فقط دسته‌ی موجود با نامک madahi (اگر پیدا نشود پست ساخته نمی‌شود);
+// در غیر این صورت، auto.php → $cat_music؛ ارسال دستی → $cat_music و دسته‌ی منتخب فقط اگر $cat_featured فعال باشد.
 if (!isset($bot_source)) {
     // فایل ورودی قدیمی است و $bot_source را ست نکرده → از نام اسکریپت ورودی تشخیص بده
     $bot_source = bm_detect_source();
 }
 
 // آیدی دسته‌ها از config.php خوانده می‌شود؛ اگر آن‌جا تعریف نشده بود: 3 = دانلود آهنگ، 0 = دسته‌ی منتخب غیرفعال
-$post_categories = bm_post_categories(
-    $bot_source,
-    isset($cat_music) ? $cat_music : 3,
-    isset($cat_featured) ? $cat_featured : 0
-);
+if ($bm_source_subkind === 'madahi') {
+    $post_categories = [$bm_madahi_category_id];
+} else {
+    $post_categories = bm_post_categories(
+        $bot_source,
+        isset($cat_music) ? $cat_music : 3,
+        isset($cat_featured) ? $cat_featured : 0
+    );
+}
 
 if (taxonomy_exists('category') && !empty($post_categories)) {
     wp_set_object_terms($post_id, $post_categories, 'category', false);
