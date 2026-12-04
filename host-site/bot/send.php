@@ -64,7 +64,7 @@ if (!function_exists('bm_send_probe')) {
     /**
      * خواندن صفحه‌ی مبدأ و تشخیص نوع واقعی (همان قاعده‌ی auto.php):
      *   video → موزیک ویدیو؛ album بدون لینک 320/128 خودش و با بخش «ترک‌های آلبوم» → آلبوم؛ album با لینک فایل → قطعه‌ی آلبوم (track)؛
-     *   playlist → پلی‌لیست؛ music → تک‌آهنگ، و اگر ژانرش پادکست/ریمیکس بود → podcast / remix
+     *   playlist → پلی‌لیست؛ music → تک‌آهنگ، و اگر ژانر یا نامک صفحه پادکست/ریمیکس را نشان دهد → podcast / remix
      * خروجی: ['ok', 'error', 'kind', 'type' (کلید مسیر ثبت یا '' = رد), 'artist', 'song', 'artist_en', 'song_en', 'image', 'date',
      *          'album_url', 'has_file', 'page' (نتیجه‌ی bm_source_parse)]
      */
@@ -111,6 +111,14 @@ if (!function_exists('bm_send_probe')) {
             $out['type'] = '';
         } else {
             $sub = !empty($page) && function_exists('bm_source_subkind') ? bm_source_subkind($page) : '';
+            if ($sub === '') {
+                // بعضی صفحه‌های remix/podcast در سایت مبدأ با kind=music و بدون ژانر قابل‌خواندن برمی‌گردند؛
+                // نامک لینک (مثلاً …-club-remix) را هم مثل تشخیص اولیه‌ی فول آرشیو بررسی کن تا قالب پست/دسته اشتباه نشود.
+                $slug_kind = bm_send_guess_kind($base);
+                if (in_array($slug_kind, ['podcast', 'remix'], true)) {
+                    $sub = $slug_kind;
+                }
+            }
             $out['kind'] = $sub !== '' ? $sub : 'music';
             $out['type'] = $out['kind'];
             if ($parsed['error'] !== '' && empty($page)) {
