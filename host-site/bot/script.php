@@ -188,7 +188,7 @@ function bm_download_dir($content_type, $artist_en) {
 /**
  * آیدی دسته‌های پست بر اساس مسیر ارسال
  *   $source = 'auto'   → [$cat_music]
- *   $source = 'manual' → [$cat_music, $cat_featured]
+ *   $source = 'manual' → [$cat_music] + دسته‌ی منتخب فقط اگر $cat_featured > 0 باشد
  * خروجی آرایه‌ای از آیدی‌های عددی (دسته‌ی اول = دسته‌ی اصلی)؛ مقادیر 0 یا تکراری حذف می‌شوند
  */
 function bm_post_categories($source, $cat_music, $cat_featured) {
@@ -2055,18 +2055,18 @@ foreach ($meta_updates as $key => $value) {
 
 // دسته‌بندی بر اساس مسیر ارسال ($bot_source را auto.php = 'auto' و manual.php = 'manual' ست می‌کنند)
 //   خودکار (فید)              → فقط $cat_music
-//   دستی (robo.php و آرشیو)   → $cat_music + $cat_featured
+//   دستی (robo.php و آرشیو)   → $cat_music؛ دسته‌ی منتخب فقط در صورت فعال بودن $cat_featured
 //   اگر منبع مشخص نبود، محافظه‌کارانه فقط $cat_music داده می‌شود تا «آثار منتخب» اشتباهی پر نشود.
 if (!isset($bot_source)) {
     // فایل ورودی قدیمی است و $bot_source را ست نکرده → از نام اسکریپت ورودی تشخیص بده
     $bot_source = bm_detect_source();
 }
 
-// آیدی دسته‌ها از config.php خوانده می‌شود؛ اگر آن‌جا تعریف نشده بود: 3 = دانلود آهنگ، 249 = آثار منتخب
+// آیدی دسته‌ها از config.php خوانده می‌شود؛ اگر آن‌جا تعریف نشده بود: 3 = دانلود آهنگ، 0 = دسته‌ی منتخب غیرفعال
 $post_categories = bm_post_categories(
     $bot_source,
     isset($cat_music) ? $cat_music : 3,
-    isset($cat_featured) ? $cat_featured : 249
+    isset($cat_featured) ? $cat_featured : 0
 );
 
 if (taxonomy_exists('category') && !empty($post_categories)) {
