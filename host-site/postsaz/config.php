@@ -24,6 +24,8 @@ $postsaz = [
      |    note       : یک خط راهنما بالای فرم تبِ جداگانه (اختیاری)
      |    content    : متن لینک اول پست و جمله‌ی انگلیسی زیر آن (لینک اول → آرشیو اولین دسته‌ی categories)
      |    dir        : پوشه‌ی سطح اول روی هاست دانلود → {dir}/{حرف اول}/{نامک خواننده}/
+     |    slug       : پسوند نامک (آدرس) پست‌های این نوع، مثلاً 'album' → /mohsen-yeganeh-behet-ghol-midam-album/ — تا آدرس آلبوم/موزیک ویدیو/
+     |                 ریمیکسِ هم‌نام با تک‌آهنگ، به‌جای «-2» وردپرس، پسوند معنی‌دار بگیرد. خالی = بدون پسوند (آدرس آهنگ: /mohsen-yeganeh-behet-ghol-midam/)
      |    categories : دسته‌های پیش‌فرض (آیدی عددی؛ اولی = دسته‌ی اصلی Rank Math). در فرم قابل تغییر است
      |    acf_type   : مقدار فیلد «نوع اثر» قالب (acf_type_field پایین‌تر = musics_type): mp3 | mp4 | album
      |    acf_match  : فقط برای نوع‌هایی که گزینه‌ی مخصوص خودشان را نمی‌دانیم (ریمیکس/مداحی/پادکست):
@@ -76,6 +78,7 @@ $postsaz = [
             'keywords'   => ['ریمیکس {song}'],
             'content'    => ['fa' => 'دانلود ریمیکس جدید', 'en' => 'Download New Remix'],
             'dir'        => 'remix',
+            'slug'       => 'remix',  // /…-remix/
             'categories' => [79],     // ریمیکس → /remix/
             'acf_type'   => 'mp3',
             'acf_match'  => ['ریمیکس', 'remix'],
@@ -113,6 +116,7 @@ $postsaz = [
             'title'      => 'دانلود موزیک ویدیو {song} از {artist}',
             'content'    => ['fa' => 'دانلود موزیک ویدیو جدید', 'en' => 'Download New Music Video'],
             'dir'        => 'music-video',
+            'slug'       => 'video',  // /…-video/
             'categories' => [4],      // موزیک ویدیو
             'acf_type'   => 'mp4',
             'acf_match'  => [],
@@ -125,6 +129,7 @@ $postsaz = [
             'title'      => 'دانلود آلبوم {song} از {artist}',
             'content'    => ['fa' => 'دانلود آلبوم جدید', 'en' => 'Download New Album'],
             'dir'        => 'album',
+            'slug'       => 'album',  // /…-album/
             'categories' => [5],      // آلبوم
             'acf_type'   => 'album',
             'acf_match'  => [],

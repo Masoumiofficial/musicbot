@@ -47,6 +47,11 @@ function ps_types($module = '') {
         }
         $type['key']    = (string) $key;
         $type['module'] = isset($type['module']) ? (string) $type['module'] : 'single';
+        if (!array_key_exists('slug', $type)) {
+            // پسوند نامک پیش‌فرض وقتی در config نیامده (slug): آلبوم/موزیک ویدیو/ریمیکس → /…-album/ /…-video/ /…-remix/ (ps_slug)
+            $defaults     = ['album' => 'album', 'video' => 'video', 'remix' => 'remix'];
+            $type['slug'] = isset($defaults[$type['key']]) ? $defaults[$type['key']] : (isset($defaults[$type['module']]) ? $defaults[$type['module']] : '');
+        }
         if ($module === '' || $type['module'] === $module) {
             $out[$key] = $type;
         }
@@ -503,6 +508,20 @@ function ps_title_templates(array $type) {
     return array_merge([$current], $legacy);
 }
 
+/**
+ * نامک (آدرس) پست: «{artist_en} {song_en}» + پسوند نوع (slug در config؛ مثلاً album → mohsen-yeganeh-behet-ghol-midam-album)
+ * تا آدرس آلبوم/موزیک ویدیو/ریمیکسِ هم‌نام با تک‌آهنگ، به‌جای «-2» وردپرس، پسوند معنی‌دار بگیرد. اگر نام خودش به همان کلمه ختم شود
+ * (مثل «… Remix» برای ریمیکس)، دوباره اضافه نمی‌شود؛ بدون نام انگلیسی هم پسوند تنها نمی‌نشیند (وردپرس از عنوان می‌سازد).
+ */
+function ps_slug(array $type, $artist_en, $song_en) {
+    $slug   = trim("{$artist_en} {$song_en}");
+    $suffix = isset($type['slug']) ? strtolower(trim((string) $type['slug'], " -_")) : '';
+    if ($suffix !== '' && $slug !== '' && !preg_match('/(?:^|[\s_-])' . preg_quote($suffix, '/') . '$/i', $slug)) {
+        $slug .= ' ' . $suffix;
+    }
+    return $slug;
+}
+
 function ps_names(array $type, $artist, $song, $artist_en, $song_en) {
     $vars      = ps_type_vars($type, $artist, $song, $artist_en, $song_en);
     $templates = ps_title_templates($type);
@@ -517,7 +536,7 @@ function ps_names(array $type, $artist, $song, $artist_en, $song_en) {
     return [
         'title'     => ps_fill_template($templates[0], $vars),
         'titles'    => $titles, // عنوان فعلی + عنوان‌های الگوی قدیمی (برای تشخیص پست تکراری)
-        'slug'      => trim("{$artist_en} {$song_en}"),
+        'slug'      => ps_slug($type, $artist_en, $song_en),
         'alt'       => trim("{$type['label']} {$artist} {$song}"),
         'file_base' => bm_dl_file_name("{$artist_en} - {$song_en}"),
         'img_name'  => bm_safe_file_name("{$artist_en} {$song_en}"),
