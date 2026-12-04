@@ -17,6 +17,14 @@
 
 if (!function_exists('bmfa_table')) {
 
+    /**
+     * شماره‌ی نسخه‌ی این کتابخانه — index.php و api.php با آن می‌فهمند فایل‌های پوشه‌ی core هم‌نسخه‌اند یا یکی قدیمی مانده
+     * (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شوند، به‌جای خطای گنگ «action ناشناخته» پیام روشن داده می‌شود)
+     */
+    function bmfa_version() {
+        return 2;
+    }
+
     function bmfa_table() {
         global $wpdb;
         return $wpdb->prefix . 'bm_fullarchive';

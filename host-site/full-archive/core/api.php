@@ -19,6 +19,9 @@
  * خروجی همیشه JSON با کد 200 (وضعیت در خود پاسخ: ok / error …)؛ همان ورود پنل ربات (HTTP Basic)
  */
 
+// شماره‌ی نسخه‌ی این فایل (index.php آن را از متن فایل می‌خواند؛ باید با bmfa_version() در fullarchive.php یکی باشد)
+define('BMFA_API_VERSION', 2);
+
 $bm_root    = dirname(__DIR__, 2);
 $bm_docroot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
 $bm_bot_dir = is_file($bm_root . '/bot/auth.php') ? $bm_root . '/bot' : $bm_docroot . '/bot';
@@ -53,11 +56,26 @@ function bmfa_fail($reason, $message, array $extra = []) {
 }
 
 function bmfa_in($key, $default = '') {
+    static $raw = null;
     if (isset($_POST[$key])) {
         return is_array($_POST[$key]) ? $default : (string) $_POST[$key];
     }
     if (isset($_GET[$key])) {
         return is_array($_GET[$key]) ? $default : (string) $_GET[$key];
+    }
+    // پشتیبان: اگر هاست/افزونه‌ای $_GET یا $_POST را خالی کرده باشد، خودِ رشته‌ی پرس‌وجو و بدنه‌ی درخواست خوانده می‌شود
+    if ($raw === null) {
+        $raw = [];
+        parse_str((string) ($_SERVER['QUERY_STRING'] ?? ''), $raw);
+        $body = (string) @file_get_contents('php://input');
+        if ($body !== '' && strpos((string) ($_SERVER['CONTENT_TYPE'] ?? 'application/x-www-form-urlencoded'), 'application/x-www-form-urlencoded') !== false) {
+            $from_body = [];
+            parse_str($body, $from_body);
+            $raw = $from_body + $raw;
+        }
+    }
+    if (isset($raw[$key]) && !is_array($raw[$key])) {
+        return (string) $raw[$key];
     }
     return $default;
 }
@@ -111,7 +129,7 @@ function bmfa_filters() {
 
 switch ($action) {
     case 'stats':
-        bmfa_json(['status' => 'ok', 'stats' => bmfa_stats(), 'kinds' => bmfa_kinds(), 'index_url' => bmfa_index_url(), 'postsaz' => $bm_has_postsaz]);
+        bmfa_json(['status' => 'ok', 'stats' => bmfa_stats(), 'kinds' => bmfa_kinds(), 'index_url' => bmfa_index_url(), 'postsaz' => $bm_has_postsaz, 'version' => BMFA_API_VERSION, 'lib' => function_exists('bmfa_version') ? bmfa_version() : 1]);
         // no break — bmfa_json exits
 
     case 'plan':
@@ -264,5 +282,5 @@ switch ($action) {
         // no break
 
     default:
-        bmfa_fail('input', 'action ناشناخته: ' . $action);
+        bmfa_fail('input', 'action ناشناخته: «' . $action . '» — اگر این دکمه در صفحه هست ولی سرور آن را نمی‌شناسد، فایل full-archive/core/api.php روی هاست قدیمی است؛ نسخه‌ی جدید را در پوشه‌ی core آپلود کنید.');
 }

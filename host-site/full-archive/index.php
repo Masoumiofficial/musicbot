@@ -23,8 +23,55 @@ if (!is_file($bm_wp_load)) {
     http_response_code(500);
     exit('wp-load.php not found: the full-archive folder must be deployed next to wp-load.php.');
 }
+$bmfa_json_diag = isset($_GET['bmfa']) && $_GET['bmfa'] === 'diag'; // ?bmfa=diag → عیب‌یابی به شکل JSON از همین فایل (پشتیبانِ core/api.php)
+if ($bmfa_json_diag) {
+    ob_start();
+}
 require_once $bm_wp_load;
 require_once __DIR__ . '/core/fullarchive.php';
+
+/* ---- هم‌نسخه بودن فایل‌های پوشه‌ی core (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شده باشند) ---- */
+$bmfa_expect     = 2; // باید با bmfa_version() در core/fullarchive.php و BMFA_API_VERSION در core/api.php یکی باشد
+$bmfa_lib_ver    = function_exists('bmfa_version') ? (int) bmfa_version() : 1;
+$bmfa_api_file   = __DIR__ . '/core/api.php';
+$bmfa_api_src    = is_file($bmfa_api_file) ? (string) @file_get_contents($bmfa_api_file) : '';
+if (!is_file($bmfa_api_file)) {
+    $bmfa_api_ver = 0; // فایل اصلاً نیست
+} elseif ($bmfa_api_src === '') {
+    $bmfa_api_ver = $bmfa_expect; // خواندنی نبود (دسترسی)؛ حدس نمی‌زنیم — جاوااسکریپت از پاسخ خودِ api.php می‌فهمد
+} else {
+    $bmfa_api_ver = preg_match('/BMFA_API_VERSION\'\s*,\s*(\d+)/', $bmfa_api_src, $bmfa_m) ? (int) $bmfa_m[1] : 1;
+}
+$bmfa_core_stale = [];
+if ($bmfa_lib_ver < $bmfa_expect) {
+    $bmfa_core_stale[] = 'core/fullarchive.php (نسخه ' . $bmfa_lib_ver . ')';
+}
+if ($bmfa_api_ver < $bmfa_expect) {
+    $bmfa_core_stale[] = $bmfa_api_ver === 0 ? 'core/api.php (پیدا نشد!)' : 'core/api.php (نسخه ' . $bmfa_api_ver . ')';
+}
+
+if ($bmfa_json_diag) {
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    set_time_limit(0);
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-store');
+    if (!function_exists('bmfa_diag')) {
+        echo wp_json_encode(['status' => 'error', 'reason' => 'setup', 'message' => 'فایل full-archive/core/fullarchive.php روی هاست قدیمی است (نسخه ' . $bmfa_lib_ver . '، لازم: ' . $bmfa_expect . ')؛ نسخه‌ی جدید را در پوشه‌ی core آپلود کنید.'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        exit;
+    }
+    if (!function_exists('bm_source_http_get')) {
+        require_once $bm_bot_dir . '/source.php'; // خواندن از سایت مبدأ (همان که api.php بارگذاری می‌کند)
+    }
+    ob_start();
+    $bmfa_d = bmfa_diag();
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    echo wp_json_encode(['status' => 'ok', 'ok' => $bmfa_d['ok'], 'lines' => $bmfa_d['lines'], 'via' => 'index', 'core_stale' => $bmfa_core_stale], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
 
 $bmfa_postsaz = is_file(dirname(__DIR__) . '/postsaz/engine.php') && is_file(dirname(__DIR__) . '/postsaz/config.php') && is_file($bm_bot_dir . '/media.php');
 $bmfa_ready   = bmfa_install();
@@ -46,6 +93,9 @@ window.bmfaConfig = <?php echo wp_json_encode([
     'ready'    => $bmfa_ready,
     // آدرس مطلق API (نه نسبی) تا با/بی اسلش پایانی و پشت هر وب‌سرور درست باشد
     'apiUrl'   => rtrim(str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '/full-archive/index.php'))), '/') . '/core/api.php',
+    'pageUrl'  => str_replace('\\', '/', (string) ($_SERVER['SCRIPT_NAME'] ?? '/full-archive/index.php')),
+    'version'  => $bmfa_expect,
+    'coreStale' => $bmfa_core_stale,
     'indexUrl' => bmfa_index_url(),
     'kinds'    => $bmfa_kinds,
     'stats'    => $bmfa_stats,
@@ -89,6 +139,15 @@ window.bmfaConfig = <?php echo wp_json_encode([
         <div class="hero-decoration"><span>▦</span><span>♫</span><span>▶</span></div>
     </section>
 
+    <?php if (!empty($bmfa_core_stale)) : ?>
+    <div class="info-card danger-card">
+        <span class="info-dot red"></span>
+        <div>
+            <strong>فایل‌های پوشه‌ی core روی هاست قدیمی‌اند: <?php echo esc_html(implode(' و ', $bmfa_core_stale)); ?> — نسخه‌ی لازم: <?php echo (int) $bmfa_expect; ?></strong>
+            <small>این صفحه (index.php و assets) جدید است ولی فایل‌های داخل پوشه‌ی <b>full-archive/core/</b> جایگزین نشده‌اند؛ تا وقتی هر دو فایل <b>core/api.php</b> و <b>core/fullarchive.php</b> با نسخه‌ی جدید عوض نشوند، «به‌روزرسانی فهرست» و «عیب‌یابی اتصال» درست کار نمی‌کنند. فایل‌ها را دقیقاً داخل پوشه‌ی core (نه کنار index.php) آپلود کنید و صفحه را با Ctrl+F5 باز کنید.</small>
+        </div>
+    </div>
+    <?php endif; ?>
     <?php if (!$bmfa_ready) : ?>
     <div class="info-card danger-card">
         <span class="info-dot red"></span>

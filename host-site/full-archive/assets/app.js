@@ -31,7 +31,8 @@
         syncing: false,
         syncStop: false,
         bulkRunning: false,
-        bulkStop: false
+        bulkStop: false,
+        coreStale: ""  // توضیح وقتی فایل‌های پوشه‌ی core روی هاست قدیمی مانده‌اند ("" = همه هم‌نسخه)
     };
 
     /* ---------- ابزار ---------- */
@@ -61,10 +62,10 @@
         const jd = 1 + (days < 186 ? days % 31 : (days - 186) % 30);
         return fa(jy) + "/" + fa(("0" + jm).slice(-2)) + "/" + fa(("0" + jd).slice(-2));
     }
-    function api(action, data, method, timeout) {
-        data = $.extend({action: action}, data || {});
+    function api(action, data, method, timeout, url) {
+        data = url ? (data || {}) : $.extend({action: action}, data || {});
         return new Promise(function (resolve) {
-            $.ajax({type: method || "GET", url: API, data: data, dataType: "json", timeout: timeout || 60000})
+            $.ajax({type: method || "GET", url: url || API, data: data, dataType: "json", timeout: timeout || 60000})
                 .done(function (res) {
                     if (!res || typeof res !== "object" || !res.status) res = {status: "error", reason: "unknown", message: "پاسخ نامعتبر از سرور"};
                     resolve(res);
@@ -112,16 +113,41 @@
             if (!counts[k]) return;
             chips.push('<button type="button" class="kind-chip' + (state.filters.kind === k ? " is-active" : "") + '" data-kind="' + k + '"><i>' + KIND_ICONS[k] + '</i> ' + esc(KINDS[k]) + ' <b>' + fa(counts[k]) + '</b></button>');
         });
-        if (stats.updated_at) {
+        if (state.coreStale) {
+            $("#syncNote").addClass("is-error").text("⚠ " + state.coreStale);
+        } else if (stats.updated_at) {
             const d = new Date(stats.updated_at * 1000);
-            $("#syncNote").text("آخرین به‌روزرسانی: " + jalali(d.toISOString()) + " — " + fa(stats.sitemaps) + " فایل نقشه" + (stats.newest ? " — جدیدترین شناسه: " + fa(stats.newest.id) : ""));
+            $("#syncNote").removeClass("is-error").text("آخرین به‌روزرسانی: " + jalali(d.toISOString()) + " — " + fa(stats.sitemaps) + " فایل نقشه" + (stats.newest ? " — جدیدترین شناسه: " + fa(stats.newest.id) : ""));
         } else {
-            $("#syncNote").text("هنوز فهرستی ساخته نشده؛ روی «به‌روزرسانی فهرست» بزنید (بار اول چند دقیقه طول می‌کشد).");
+            $("#syncNote").removeClass("is-error").text("هنوز فهرستی ساخته نشده؛ روی «به‌روزرسانی فهرست» بزنید (بار اول چند دقیقه طول می‌کشد).");
         }
         $("#kindChips").html(chips.join(""));
     }
+    // هم‌نسخه بودن core/api.php و core/fullarchive.php با این صفحه (از پاسخ stats یا تشخیص خودِ index.php)
+    function checkCore(res) {
+        const need = parseInt(cfg.version, 10) || 0;
+        if (!need) return "";
+        const fromServer = (cfg.coreStale || []).join(" ");
+        let apiStale = fromServer.indexOf("api.php") >= 0 ? fromServer.replace(/.*?(core\/api\.php[^)]*\)).*/, "$1") : "";
+        let libStale = fromServer.indexOf("fullarchive.php") >= 0 ? fromServer.replace(/.*?(core\/fullarchive\.php[^)]*\)).*/, "$1") : "";
+        if (res && res.status === "ok") {
+            // پاسخ خودِ api.php معتبرتر از حدس index.php است (مثلاً وقتی index.php اجازه‌ی خواندن فایل را نداشته)
+            const apiVer = parseInt(res.version, 10) || 1;
+            apiStale = apiVer < need ? "core/api.php (نسخه " + apiVer + ")" : "";
+            if (res.lib !== undefined) { // api.php قدیمی نسخه‌ی کتابخانه را نمی‌فرستد؛ آن‌وقت تشخیص index.php می‌ماند
+                const libVer = parseInt(res.lib, 10) || 1;
+                libStale = libVer < need ? "core/fullarchive.php (نسخه " + libVer + ")" : "";
+            }
+        }
+        const stale = [apiStale, libStale].filter(Boolean);
+        state.coreStale = stale.length ? "فایل‌های پوشه‌ی core روی هاست قدیمی‌اند: " + stale.join(" و ") + " (نسخه‌ی لازم: " + need + ") — نسخه‌ی جدید را دقیقاً داخل پوشه‌ی full-archive/core آپلود کنید؛ تا آن موقع به‌روزرسانی فهرست و عیب‌یابی درست کار نمی‌کنند." : "";
+        if (state.coreStale) $("#syncNote").addClass("is-error").text("⚠ " + state.coreStale);
+        else if ($("#syncNote").hasClass("is-error")) $("#syncNote").removeClass("is-error").text("");
+        return state.coreStale;
+    }
     function loadStats() {
         return api("stats").then(function (res) {
+            checkCore(res);
             if (res.status === "ok") renderStats(res.stats);
             return res;
         });
@@ -415,13 +441,26 @@
         $("#syncBar").css("width", "0%");
         $("#syncDone, #syncTotal, #syncRows, #syncNew").text("0");
         $("#syncTitle").text("در حال خواندن نقشه‌ی سایت مبدأ");
-        $("#syncCurrent").text("خواندن فهرست فایل‌های نقشه (sitemap.xml)...");
+        $("#syncCurrent").text("بررسی نسخه‌ی فایل‌های سرور...");
         $("#syncStop").prop("hidden", false).prop("disabled", false).text("توقف بعد از فایل جاری");
+        const st = await api("stats");
+        if (checkCore(st)) {
+            // فایل‌های core قدیمی‌اند: شروع نکردن بهتر از خطاهای گنگ است
+            $("#syncTitle").text("به‌روزرسانی انجام نشد");
+            $("#syncCurrent").text("فایل‌های پوشه‌ی core روی هاست با این صفحه هم‌نسخه نیستند.");
+            showSyncDetail([{label: "توجه", text: state.coreStale, state: "error"}, {label: "بررسی", text: "بعد از آپلود، آدرس core/api.php?action=stats را در مرورگر باز کنید؛ باید در پاسخ «\"version\":" + cfg.version + "» دیده شود.", state: "info"}], "error");
+            finishSyncUi();
+            return;
+        }
+        $("#syncCurrent").text("خواندن فهرست فایل‌های نقشه (sitemap.xml)...");
         const plan = await api("plan", {force: force ? 1 : 0}, "POST", 300000);
         if (plan.status !== "ok") {
             $("#syncCurrent").text("خطا: " + plan.message + (plan.stray ? " — خروجی ناخواسته‌ی PHP: " + plan.stray : ""));
             $("#syncTitle").text("نقشه‌ی سایت خوانده نشد");
-            showSyncDetail(plan.detail || [], "error", "گزارش تلاش‌ها (هر آدرس با سه راه خوانده می‌شود: cURL، cURL با HTTP/1.1، HTTP وردپرس):", "برای بررسی کامل‌تر (نسخه‌ها، جدول‌ها، مقایسه با یک صفحه‌ی HTML مبدأ) دکمه‌ی «عیب‌یابی اتصال» را بزنید.");
+            const detail = (plan.detail || []).slice();
+            if (state.coreStale) detail.unshift({label: "توجه", text: state.coreStale, state: "error"});
+            else if (!plan.detail) detail.push({label: "توجه", text: "سرور گزارش تلاش‌ها را نفرستاد؛ یعنی core/api.php یا core/fullarchive.php روی هاست هنوز نسخه‌ی قدیمی است. هر دو فایل را داخل پوشه‌ی full-archive/core جایگزین کنید.", state: "error"});
+            showSyncDetail(detail, "error", "گزارش تلاش‌ها (هر آدرس با سه راه خوانده می‌شود: cURL، cURL با HTTP/1.1، HTTP وردپرس):", "برای بررسی کامل‌تر (نسخه‌ها، جدول‌ها، مقایسه با یک صفحه‌ی HTML مبدأ) دکمه‌ی «عیب‌یابی اتصال» را بزنید.");
             finishSyncUi();
             return;
         }
@@ -440,7 +479,9 @@
             const sm = queue[i];
             $("#syncCurrent").text((sm.group === "artist" ? "هنرمندان: " : "پست‌ها: ") + sm.name);
             // فقط نام فایل فرستاده می‌شود (آدرس کامل را سرور از فهرست plan برمی‌دارد — بعضی فایروال‌های هاست پارامتر حاوی لینک را مسدود می‌کنند)
-            const res = await api("step", {name: sm.name, lastmod: sm.lastmod, group: sm.group}, "POST", 300000);
+            const stepData = {name: sm.name, lastmod: sm.lastmod, group: sm.group};
+            if (sm.url) stepData.url = sm.url; // فقط اگر سرور خودش آدرس داده باشد (سازگاری)
+            const res = await api("step", stepData, "POST", 300000);
             if (res.status === "ok") { rows += res.count; fresh += res.new; if (res.group === "artist") newArtists += res.new; }
             else {
                 errors++;
@@ -488,13 +529,23 @@
         $("#syncStop").prop("hidden", true);
         $("#syncTitle").text("عیب‌یابی اتصال به سایت مبدأ");
         $("#syncCurrent").text("در حال بررسی (چند آدرس با چند راه خوانده می‌شود؛ ممکن است تا یک دقیقه طول بکشد)...");
-        const res = await api("diag", {}, "GET", 300000);
+        let res = await api("diag", {}, "GET", 300000);
+        let note = "";
+        if (res.status !== "ok") {
+            // core/api.php قدیمی است یا جواب درستی نمی‌دهد → همان عیب‌یابی از خودِ index.php (?bmfa=diag)
+            note = "core/api.php جواب درست نداد (" + res.message + ")؛ عیب‌یابی از طریق index.php انجام شد.";
+            res = await api("diag", {bmfa: "diag"}, "GET", 300000, cfg.pageUrl || "index.php");
+        }
         if (res.status !== "ok") {
             $("#syncCurrent").text("عیب‌یابی انجام نشد: " + res.message + (res.stray ? " — " + res.stray : ""));
+            showSyncDetail([{label: "توجه", text: state.coreStale || note, state: "error"}], "error");
         } else {
             $("#syncBar").css("width", "100%");
             $("#syncCurrent").text(res.ok ? "نقشه‌ی سایت مبدأ از این سرور خوانده می‌شود؛ حالا «به‌روزرسانی فهرست» را بزنید." : "نقشه‌ی سایت مبدأ از این سرور خوانده نمی‌شود — جزئیات:");
-            showSyncDetail(res.lines || [], res.ok ? "ok" : "error");
+            const lines = (res.lines || []).slice();
+            if (state.coreStale) lines.unshift({label: "توجه", text: state.coreStale, state: "error"});
+            else if (note) lines.unshift({label: "توجه", text: note, state: "error"});
+            showSyncDetail(lines, res.ok && !state.coreStale ? "ok" : "error");
         }
         state.syncing = false;
         $("#syncBtn, #rebuildBtn, #diagBtn").prop("disabled", false);
@@ -572,6 +623,7 @@
         if (!$("#fStatus").val()) $("#fStatus").val("all");
         if (!$("#fSort").val()) $("#fSort").val("newest");
 
+        checkCore(null);
         renderStats(cfg.stats);
         if (cfg.ready) loadList(state.filters.page);
 
