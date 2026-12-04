@@ -171,7 +171,7 @@ a{color:#175fc1}small{color:#606879}
 <input type="hidden" name="bmcr_action" value="fix">
 <?php wp_nonce_field('bmcr_fix_double_kind_slugs', 'bmcr_nonce'); ?>
 <table>
-<thead><tr><th>انتخاب</th><th>ID</th><th>نوع پسوند</th><th>عنوان</th><th>نامک فعلی</th><th>نامک مقصد</th><th>وضعیت / تاریخ</th><th>لینک فعلی</th></tr></thead>
+<thead><tr><th><label for="bmcr_select_all"><input id="bmcr_select_all" type="checkbox"> انتخاب همه</label></th><th>ID</th><th>نوع پسوند</th><th>عنوان</th><th>نامک فعلی</th><th>نامک مقصد</th><th>وضعیت / تاریخ</th><th>لینک فعلی</th></tr></thead>
 <tbody>
 <?php foreach ($bmcr_candidates as $bmcr_row) : $bmcr_preview_slug = bmcr_target_slug($bmcr_row); ?>
 <tr>
@@ -194,6 +194,25 @@ a{color:#175fc1}small{color:#606879}
 </div>
 </form>
 <?php endif; ?>
+<script>
+(function () {
+    var all = document.getElementById('bmcr_select_all');
+    if (!all) {
+        return;
+    }
+    var rows = Array.prototype.slice.call(document.querySelectorAll('input[name="post_ids[]"]'));
+    function syncAll() {
+        var selected = rows.filter(function (row) { return row.checked; }).length;
+        all.checked = rows.length > 0 && selected === rows.length;
+        all.indeterminate = selected > 0 && selected < rows.length;
+    }
+    all.addEventListener('change', function () {
+        rows.forEach(function (row) { row.checked = all.checked; });
+        all.indeterminate = false;
+    });
+    rows.forEach(function (row) { row.addEventListener('change', syncAll); });
+})();
+</script>
 <p><small>فقط پست‌های منتشرشده یا در حال ویرایش بررسی می‌شوند؛ پست‌های زباله‌دان دست‌نخورده می‌مانند. پس از پایان، فایل این ابزار یک‌باره را از هاست پاک کنید.</small></p>
 </main>
 </body>
