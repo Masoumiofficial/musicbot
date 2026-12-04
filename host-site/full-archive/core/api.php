@@ -30,10 +30,32 @@
 
 // شماره‌ی نسخه‌ی این فایل (index.php آن را از متن فایل می‌خواند؛ باید با bmfa_version() در fullarchive.php یکی باشد)
 define('BMFA_API_VERSION', 4);
+// اصلاحیه‌ی همین نسخه (فقط این فایل عوض شده؛ بقیه‌ی فایل‌ها همان نسخه‌ی 4 می‌مانند)
+define('BMFA_API_PATCH', 1);
 
-$bm_root    = dirname(__DIR__, 2);
-$bm_docroot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
-$bm_bot_dir = is_file($bm_root . '/bot/auth.php') ? $bm_root . '/bot' : $bm_docroot . '/bot';
+/**
+ * مسیرها — یک بار محاسبه و در static نگه داشته می‌شوند. چرا نه متغیر سراسری؟ بعد از require وردپرس، هر افزونه/قالب می‌تواند متغیرهای سراسری
+ * این فایل را بازنویسی کند (روی هاست کاربر یکی از آن‌ها $action را هنگام بارگذاری خالی می‌کرد و همه‌ی درخواست‌ها «عملیات ناشناخته» می‌شدند).
+ */
+function bmfa_boot() {
+    static $boot = null;
+    if ($boot === null) {
+        $root    = dirname(__DIR__, 2);
+        $docroot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
+        $bot     = is_file($root . '/bot/auth.php') ? $root . '/bot' : $docroot . '/bot';
+        $postsaz = is_dir($root . '/postsaz') ? $root . '/postsaz' : $docroot . '/postsaz';
+        $boot    = [
+            'root'        => $root,
+            'bot'         => $bot,
+            'wp_load'     => is_file($root . '/wp-load.php') ? $root . '/wp-load.php' : $docroot . '/wp-load.php',
+            'postsaz'     => $postsaz,
+            'has_postsaz' => is_file($postsaz . '/engine.php') && is_file($postsaz . '/config.php') && is_file($bot . '/media.php'),
+        ];
+    }
+    return $boot;
+}
+
+$bm_bot_dir = bmfa_boot()['bot'];
 if (!is_file($bm_bot_dir . '/auth.php')) {
     http_response_code(500);
     header('Content-Type: application/json; charset=utf-8');
@@ -356,9 +378,10 @@ function bmfa_file_lines() {
             $lines[] = ['label' => $label, 'text' => 'پیدا نشد!', 'state' => 'error'];
             continue;
         }
-        $src  = (string) @file_get_contents($path);
-        $ver  = $src === '' ? -1 : bmfa_marker_version($src, $needle);
-        $text = number_format(filesize($path)) . ' بایت · تغییر: ' . date('Y-m-d H:i', (int) filemtime($path)) . ' · ';
+        $src   = (string) @file_get_contents($path);
+        $ver   = $src === '' ? -1 : bmfa_marker_version($src, $needle);
+        $patch = $src === '' ? 0 : bmfa_marker_version($src, "define('BMFA_API_PATCH'"); // فقط core/api.php دارد
+        $text  = number_format(filesize($path)) . ' بایت · تغییر: ' . date('Y-m-d H:i', (int) filemtime($path)) . ' · ';
         if ($ver < 0) {
             $text .= 'خواندنی نبود';
             $state = 'warn';
@@ -366,12 +389,32 @@ function bmfa_file_lines() {
             $text .= 'نسخه‌ی قدیمی (بدون شماره)';
             $state = 'error';
         } else {
-            $text .= 'نسخه ' . $ver . ($ver < BMFA_API_VERSION ? ' — قدیمی، لازم: ' . BMFA_API_VERSION : ' ✓');
+            $text .= 'نسخه ' . $ver . ($patch > 0 ? '.' . $patch : '') . ($ver < BMFA_API_VERSION ? ' — قدیمی، لازم: ' . BMFA_API_VERSION : ' ✓');
             $state = $ver < BMFA_API_VERSION ? 'error' : 'ok';
         }
         $lines[] = ['label' => $label, 'text' => $text, 'state' => $state];
     }
     return $lines;
+}
+
+/** قالب و افزونه‌های فعال وردپرس (فقط بعد از بارگذاری وردپرس؛ برای پیدا کردن افزونه‌ای که متغیرهای سراسری را عوض می‌کند) */
+function bmfa_wp_line() {
+    if (!function_exists('get_option')) {
+        return ['label' => 'وردپرس', 'text' => 'بارگذاری نشده', 'state' => 'warn'];
+    }
+    $theme = function_exists('wp_get_theme') ? wp_get_theme() : null;
+    $names = [];
+    foreach ((array) get_option('active_plugins', []) as $plugin) {
+        $plugin  = (string) $plugin;
+        $names[] = strpos($plugin, '/') !== false ? dirname($plugin) : basename($plugin, '.php');
+    }
+    $mu = [];
+    if (defined('WPMU_PLUGIN_DIR') && is_dir(WPMU_PLUGIN_DIR)) {
+        foreach ((array) @glob(WPMU_PLUGIN_DIR . '/*.php') as $file) {
+            $mu[] = basename((string) $file, '.php');
+        }
+    }
+    return ['label' => 'وردپرس', 'text' => (function_exists('get_bloginfo') ? get_bloginfo('version') : '?') . ' · قالب: ' . ($theme ? $theme->get('Name') . ' ' . $theme->get('Version') : '?') . ' · افزونه‌های فعال (' . count($names) . '): ' . ($names ? implode('، ', array_slice($names, 0, 25)) . (count($names) > 25 ? ' …' : '') : 'هیچ') . ($mu ? ' · mu-plugins: ' . implode('، ', $mu) : ''), 'state' => 'info'];
 }
 
 /** گزارش این‌که درخواست چگونه به PHP رسیده (برای وقتی نام عملیات نمی‌رسد) — خطوط به سبک عیب‌یابی */
@@ -414,39 +457,48 @@ $is_post  = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST
 $writes   = ['plan', 'step', 'finish', 'enrich', 'probe', 'send', 'reset'];
 
 if ($action === 'env') { // گزارش محیط درخواست — پیش از وردپرس، تا همیشه جواب بدهد
-    bmfa_json(['status' => 'ok', 'action' => $action, 'via' => $bmfa_res['source'], 'version' => BMFA_API_VERSION, 'lines' => bmfa_env_lines()]);
+    bmfa_json(['status' => 'ok', 'action' => $action, 'via' => $bmfa_res['source'], 'version' => BMFA_API_VERSION, 'patch' => BMFA_API_PATCH, 'lines' => bmfa_env_lines()]);
 }
 if (!in_array($action, bmfa_actions(), true)) {
     $odd = $bmfa_res['odd'];
-    bmfa_fail('input', 'عملیات ناشناخته: «' . $action . '» (' . ($odd ? 'مقدار رسیده: ' . bmfa_show(reset($odd)) . ' از ' . key($odd) : 'نامی نرسید') . ') — در فهرست زیر آمده که درخواست چگونه به سرور رسیده و کدام فایل‌ها هم‌نسخه‌اند؛ همین فهرست را گزارش کنید.', ['unknown_action' => true, 'version' => BMFA_API_VERSION, 'lines' => bmfa_env_lines()]);
+    bmfa_fail('input', 'عملیات ناشناخته: «' . $action . '» (' . ($odd ? 'مقدار رسیده: ' . bmfa_show(reset($odd)) . ' از ' . key($odd) : 'نامی نرسید') . ') — در فهرست زیر آمده که درخواست چگونه به سرور رسیده و کدام فایل‌ها هم‌نسخه‌اند؛ همین فهرست را گزارش کنید.', ['unknown_action' => true, 'version' => BMFA_API_VERSION, 'patch' => BMFA_API_PATCH, 'lines' => bmfa_env_lines()]);
 }
 if (in_array($action, $writes, true) && !$is_post) {
     bmfa_fail('method', 'این عملیات فقط با POST انجام می‌شود.');
 }
 
 /* ---- وردپرس + کتابخانه‌ها (همان ترتیب archive/core/script.php) ---- */
-$bm_wp_load = is_file($bm_root . '/wp-load.php') ? $bm_root . '/wp-load.php' : $bm_docroot . '/wp-load.php';
-$bm_postsaz = is_dir($bm_root . '/postsaz') ? $bm_root . '/postsaz' : $bm_docroot . '/postsaz';
-if (!is_file($bm_wp_load)) {
+if (!is_file(bmfa_boot()['wp_load'])) {
     bmfa_fail('setup', 'wp-load.php پیدا نشد؛ پوشه‌ی full-archive باید کنار wp-load.php سایت باشد.');
 }
-$bm_has_postsaz = is_file($bm_postsaz . '/engine.php') && is_file($bm_postsaz . '/config.php') && is_file($bm_bot_dir . '/media.php');
 
 ob_start(); // خروجی ناخواسته‌ی وردپرس/افزونه‌ها نباید JSON را خراب کند
-if ($bm_has_postsaz) {
-    require_once $bm_postsaz . '/config.php';
+if (bmfa_boot()['has_postsaz']) {
+    require_once bmfa_boot()['postsaz'] . '/config.php';
 }
-require_once $bm_wp_load;
-if ($bm_has_postsaz) {
-    require_once $bm_postsaz . '/engine.php'; // + bot/script.php در حالت «فقط توابع» (source.php، terms.php، …)
-    require_once $bm_bot_dir . '/media.php';
+require_once bmfa_boot()['wp_load'];
+if (bmfa_boot()['has_postsaz']) {
+    require_once bmfa_boot()['postsaz'] . '/engine.php'; // + bot/script.php در حالت «فقط توابع» (source.php، terms.php، …)
+    require_once bmfa_boot()['bot'] . '/media.php';
 } else {
-    require_once $bm_bot_dir . '/source.php';
+    require_once bmfa_boot()['bot'] . '/source.php';
 }
-require_once $bm_bot_dir . '/send.php';
+require_once bmfa_boot()['bot'] . '/send.php';
 require_once __DIR__ . '/fullarchive.php';
 
-if (!bmfa_install() && $action !== 'diag') {
+/*
+ * از این‌جا به بعد به متغیرهای سراسریِ پیش از وردپرس تکیه نمی‌کنیم: نام عملیات دوباره از حافظه‌ی خودِ تابع (static) خوانده می‌شود.
+ * $action عمداً به عنوان «طعمه» می‌ماند: اگر افزونه/قالبی آن را عوض کرده باشد، در عیب‌یابی گزارش می‌شود (علت «عملیات ناشناخته» در نسخه‌های قبلی).
+ */
+$bmfa_action    = bmfa_resolve_action()['action'];
+$bmfa_clobbered = null;
+if (!array_key_exists('action', $GLOBALS)) {
+    $bmfa_clobbered = '(حذف شده)';
+} elseif (!is_string($GLOBALS['action']) || $GLOBALS['action'] !== $bmfa_action) {
+    $bmfa_clobbered = is_scalar($GLOBALS['action']) || $GLOBALS['action'] === null ? bmfa_show($GLOBALS['action']) : '(' . gettype($GLOBALS['action']) . ')';
+}
+
+if (!bmfa_install() && $bmfa_action !== 'diag') {
     bmfa_fail('db', 'جدول‌های فول آرشیو ساخته نشد (دسترسی CREATE TABLE کاربر دیتابیس را بررسی کنید).' . (!empty($wpdb->last_error) ? ' خطای دیتابیس: ' . $wpdb->last_error : ''));
 }
 
@@ -464,9 +516,9 @@ function bmfa_filters() {
     ];
 }
 
-switch ($action) {
+switch ($bmfa_action) {
     case 'stats':
-        bmfa_json(['status' => 'ok', 'stats' => bmfa_stats(), 'kinds' => bmfa_kinds(), 'index_url' => bmfa_index_url(), 'postsaz' => $bm_has_postsaz, 'version' => BMFA_API_VERSION, 'lib' => function_exists('bmfa_version') ? bmfa_version() : 1, 'via' => $bmfa_res['source']]);
+        bmfa_json(['status' => 'ok', 'stats' => bmfa_stats(), 'kinds' => bmfa_kinds(), 'index_url' => bmfa_index_url(), 'postsaz' => bmfa_boot()['has_postsaz'], 'version' => BMFA_API_VERSION, 'patch' => BMFA_API_PATCH, 'lib' => function_exists('bmfa_version') ? bmfa_version() : 1, 'via' => bmfa_resolve_action()['source'], 'action_var' => $bmfa_clobbered]);
         // no break — bmfa_json exits
 
     case 'plan':
@@ -616,7 +668,12 @@ switch ($action) {
     case 'diag':
         $diag = bmfa_diag();
         // اول: نام عملیات از کدام راه رسید + هم‌نسخه بودن چهار فایل روی هاست (تا مشکل انتقال/آپلود همین‌جا دیده شود)
-        $head = [['label' => 'ورودی', 'text' => 'نام عملیات از «' . $bmfa_res['source'] . '» خوانده شد' . ($bmfa_res['odd'] ? ' — در این راه‌ها مقدار بی‌معنی رسیده بود: ' . implode('، ', array_keys($bmfa_res['odd'])) . ' (اگر همیشه این‌طور است، هاست مقدار پارامترها را خراب می‌کند؛ صفحه با راه‌های دیگر کار می‌کند)' : ' (' . count($bmfa_res['candidates']) . ' راه رسید)'), 'state' => $bmfa_res['odd'] ? 'warn' : 'ok']];
+        $in   = bmfa_resolve_action();
+        $head = [['label' => 'ورودی', 'text' => 'نام عملیات از «' . $in['source'] . '» خوانده شد' . ($in['odd'] ? ' — در این راه‌ها مقدار بی‌معنی رسیده بود: ' . implode('، ', array_keys($in['odd'])) . ' (اگر همیشه این‌طور است، هاست مقدار پارامترها را خراب می‌کند؛ صفحه با راه‌های دیگر کار می‌کند)' : ' (' . count($in['candidates']) . ' راه رسید)'), 'state' => $in['odd'] ? 'warn' : 'ok']];
+        if ($bmfa_clobbered !== null) {
+            $head[] = ['label' => 'متغیر $action', 'text' => 'یک افزونه یا قالب وردپرس هنگام بارگذاری، متغیر سراسری $action را به ' . $bmfa_clobbered . ' تغییر می‌دهد — همین علت «عملیات ناشناخته: «»» در نسخه‌های قبلی بود؛ از نسخه‌ی 4.1 دیگر اثری ندارد.', 'state' => 'info'];
+        }
+        $head[] = bmfa_wp_line();
         $files = bmfa_file_lines();
         foreach ($files as $line) {
             if ($line['state'] === 'error') {
@@ -627,5 +684,5 @@ switch ($action) {
         // no break
 
     default: // به این‌جا نمی‌رسد (نام‌های ناشناخته بالاتر، پیش از بارگذاری وردپرس، جواب گرفته‌اند)
-        bmfa_fail('input', 'عملیات ناشناخته: «' . $action . '»', ['unknown_action' => true, 'version' => BMFA_API_VERSION, 'lines' => bmfa_env_lines()]);
+        bmfa_fail('input', 'عملیات ناشناخته: «' . $bmfa_action . '»', ['unknown_action' => true, 'version' => BMFA_API_VERSION, 'patch' => BMFA_API_PATCH, 'lines' => bmfa_env_lines()]);
 }

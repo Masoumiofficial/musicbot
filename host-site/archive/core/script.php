@@ -80,14 +80,18 @@ if ($type !== 'music') {
         bm_archive_json('error', 'setup', 'bot/media.php پیدا نشد؛ پوشه‌ی bot را کامل آپلود کنید (ثبت موزیک ویدیو، آلبوم، پادکست و ریمیکس در همان فایل است).');
     }
 
+    // ورودی‌ها پیش از بارگذاری وردپرس در یک آرایه با نام یکتا نگه داشته می‌شوند: بعد از require وردپرس، افزونه/قالب می‌تواند متغیرهای سراسری
+    // با نام‌های رایج ($type، $p، $artist، $action …) را بازنویسی کند (روی هاست کاربر در فول آرشیو همین اتفاق افتاد)
+    $bm_archive_req = ['type' => $type, 'p' => $p, 'artist' => $artist, 'song' => $song, 'artist_en' => $artist_en, 'same' => $same_title === '1', 'bot' => $bm_bot_dir, 'postsaz' => $bm_postsaz];
+
     ob_start(); // هر خروجی ناخواسته‌ی وردپرس/افزونه‌ها نباید JSON را خراب کند
-    require_once $bm_postsaz . '/config.php';
+    require_once $bm_archive_req['postsaz'] . '/config.php';
     require_once $bm_wp_load;
-    require_once $bm_postsaz . '/engine.php'; // + bot/script.php در حالت «فقط توابع» (source.php، terms.php، …)
-    require_once $bm_bot_dir . '/media.php';  // ثبت ویدیو/آلبوم/پادکست/ریمیکس با موتور پست‌ساز (مشترک با ارسال خودکار bot/auto.php و فول آرشیو)
+    require_once $bm_archive_req['postsaz'] . '/engine.php'; // + bot/script.php در حالت «فقط توابع» (source.php، terms.php، …)
+    require_once $bm_archive_req['bot'] . '/media.php';  // ثبت ویدیو/آلبوم/پادکست/ریمیکس با موتور پست‌ساز (مشترک با ارسال خودکار bot/auto.php و فول آرشیو)
 
     try {
-        $result = bm_media_import($type, $p, ['artist' => $artist, 'song' => $song, 'artist_en' => $artist_en], $same_title === '1');
+        $result = bm_media_import($bm_archive_req['type'], $bm_archive_req['p'], ['artist' => $bm_archive_req['artist'], 'song' => $bm_archive_req['song'], 'artist_en' => $bm_archive_req['artist_en']], $bm_archive_req['same']);
     } catch (Throwable $e) {
         $result = bm_media_result('error', 'fatal', 'خطای اجرا: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')');
     }
@@ -96,8 +100,8 @@ if ($type !== 'music') {
         // خطای PHP چاپ‌شده (notice/warning) کنار پیام، برای عیب‌یابی
         $result['note'] = trim($result['note'] . ' ' . mb_substr(preg_replace('/\s+/u', ' ', strip_tags($stray)), 0, 300));
     }
-    if ($result['title'] === '' && ($artist !== '' || $song !== '')) {
-        $result['title'] = bm_archive_title($artist, $song, $type);
+    if ($result['title'] === '' && ($bm_archive_req['artist'] !== '' || $bm_archive_req['song'] !== '')) {
+        $result['title'] = bm_archive_title($bm_archive_req['artist'], $bm_archive_req['song'], $bm_archive_req['type']);
     }
     bm_archive_json($result['status'], $result['reason'], $result['message'], $result);
 }
