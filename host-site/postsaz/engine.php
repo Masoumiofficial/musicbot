@@ -510,14 +510,27 @@ function ps_title_templates(array $type) {
 
 /**
  * نامک (آدرس) پست: «{artist_en} {song_en}» + پسوند نوع (slug در config؛ مثلاً album → mohsen-yeganeh-behet-ghol-midam-album)
- * تا آدرس آلبوم/موزیک ویدیو/ریمیکسِ هم‌نام با تک‌آهنگ، به‌جای «-2» وردپرس، پسوند معنی‌دار بگیرد. اگر نام خودش به همان کلمه ختم شود
- * (مثل «… Remix» برای ریمیکس)، دوباره اضافه نمی‌شود؛ بدون نام انگلیسی هم پسوند تنها نمی‌نشیند (وردپرس از عنوان می‌سازد).
+ * تا آدرس آلبوم/موزیک ویدیو/ریمیکسِ هم‌نام با تک‌آهنگ، به‌جای «-2» وردپرس، پسوند معنی‌دار بگیرد. اگر نام به پسوند نوع ختم شود،
+ * تکرارهای انتهایی را یکی می‌کند (مثل «… Remix Remix» → «… Remix») و پسوند را دوباره نمی‌افزاید؛ بدون نام انگلیسی هم پسوند تنها نمی‌نشیند.
  */
 function ps_slug(array $type, $artist_en, $song_en) {
     $slug   = trim("{$artist_en} {$song_en}");
     $suffix = isset($type['slug']) ? strtolower(trim((string) $type['slug'], " -_")) : '';
-    if ($suffix !== '' && $slug !== '' && !preg_match('/(?:^|[\s_-])' . preg_quote($suffix, '/') . '$/i', $slug)) {
-        $slug .= ' ' . $suffix;
+    if ($suffix !== '' && $slug !== '') {
+        // علائم نگارشی انتهایی در نامک وردپرس حذف می‌شوند؛ پیش از مقایسه پاکشان کن تا «Remix)» هم شناخته شود.
+        $trimmed = preg_replace('/[\s\p{P}]+$/u', '', $slug);
+        if ($trimmed !== null) {
+            $slug = $trimmed;
+        }
+        if ($slug !== '') {
+            $suffix_quoted = preg_quote($suffix, '/');
+            // دو یا چند پسوند تکراری انتهای نام را به یکی تبدیل کن؛ مثلاً «Remix Remix» → «Remix».
+            $repeat = '/(?:^|[\s_-])' . $suffix_quoted . '(?:[\s_-]+' . $suffix_quoted . ')+$/i';
+            $slug   = trim((string) preg_replace($repeat, ' ' . $suffix, $slug));
+            if (!preg_match('/(?:^|[\s_-])' . $suffix_quoted . '$/i', $slug)) {
+                $slug .= ' ' . $suffix;
+            }
+        }
     }
     return $slug;
 }
