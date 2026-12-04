@@ -1,9 +1,9 @@
 <?php
 /**
- * واسط آرشیو هنرمندان ← ربات (manual.php) / پست‌ساز (موزیک ویدیو و آلبوم)
+ * واسط آرشیو هنرمندان ← ربات (manual.php) / پست‌ساز (موزیک ویدیو، آلبوم، پادکست، ریمیکس)
  * ورودی (POST): p = لینک صفحه در سایت مبدأ، artist، song، same_title (1 = اگر عنوان تکراری بود با شماره ثبت شود)،
- *               type = music (پیش‌فرض؛ ارسال به bot/manual.php) | video | album (ساخت پست با موتور پست‌ساز در همین درخواست — bot/media.php)،
- *               artist_en = نام انگلیسی خواننده (از نامک جستجو؛ پشتیبان نام فایل مبدأ برای ویدیو/آلبوم)
+ *               type = music (پیش‌فرض؛ ارسال به bot/manual.php) | video | album | podcast | remix (ساخت پست با موتور پست‌ساز در همین درخواست — bot/media.php)،
+ *               artist_en = نام انگلیسی خواننده (از نامک جستجو؛ پشتیبان نام فایل مبدأ برای ویدیو/آلبوم/پادکست/ریمیکس)
  * خروجی: JSON
  *   status  : ok (پست ساخته شد) | exists (قبلاً ثبت شده — همان لینک یا همان عنوان) | error (ثبت نشد)
  *   reason  : created | source | title | api | insert | auth | http | curl | input | unknown | kind | nofile | names | tracks | engine | config | setup | fatal
@@ -60,8 +60,9 @@ if ($p === '' || !filter_var($p, FILTER_VALIDATE_URL)) {
 }
 
 /* -------------------------------------------------------
- |  موزیک ویدیو / آلبوم: ربات فقط تک‌آهنگ می‌سازد؛ این‌ها با موتور پست‌ساز (postsaz/engine.php) در همین درخواست ساخته می‌شوند
- |  (وردپرس + postsaz/config.php + engine.php بارگذاری می‌شود — همان کاری که postsaz/submit.php می‌کند، بدون فرم)
+ |  موزیک ویدیو / آلبوم / پادکست / ریمیکس: ربات فقط تک‌آهنگ «دانلود آهنگ …» می‌سازد؛ این‌ها با موتور پست‌ساز (postsaz/engine.php)
+ |  در همین درخواست و با الگوی عنوان نوع خودشان ساخته می‌شوند (وردپرس + postsaz/config.php + engine.php بارگذاری می‌شود —
+ |  همان کاری که postsaz/submit.php می‌کند، بدون فرم)
  * ------------------------------------------------------ */
 if ($type !== 'music') {
     $bm_root    = dirname(__DIR__, 2);
@@ -73,17 +74,17 @@ if ($type !== 'music') {
         bm_archive_json('error', 'setup', 'wp-load.php پیدا نشد؛ پوشه‌ی archive باید کنار wp-load.php سایت باشد.');
     }
     if (!is_file($bm_postsaz . '/engine.php') || !is_file($bm_postsaz . '/config.php')) {
-        bm_archive_json('error', 'setup', 'پوشه‌ی postsaz (پست‌ساز) کنار پوشه‌ی archive پیدا نشد؛ موزیک ویدیو و آلبوم با موتور پست‌ساز ثبت می‌شوند.');
+        bm_archive_json('error', 'setup', 'پوشه‌ی postsaz (پست‌ساز) کنار پوشه‌ی archive پیدا نشد؛ موزیک ویدیو، آلبوم، پادکست و ریمیکس با موتور پست‌ساز ثبت می‌شوند.');
     }
     if (!is_file($bm_bot_dir . '/media.php')) {
-        bm_archive_json('error', 'setup', 'bot/media.php پیدا نشد؛ پوشه‌ی bot را کامل آپلود کنید (ثبت موزیک ویدیو و آلبوم در همان فایل است).');
+        bm_archive_json('error', 'setup', 'bot/media.php پیدا نشد؛ پوشه‌ی bot را کامل آپلود کنید (ثبت موزیک ویدیو، آلبوم، پادکست و ریمیکس در همان فایل است).');
     }
 
     ob_start(); // هر خروجی ناخواسته‌ی وردپرس/افزونه‌ها نباید JSON را خراب کند
     require_once $bm_postsaz . '/config.php';
     require_once $bm_wp_load;
     require_once $bm_postsaz . '/engine.php'; // + bot/script.php در حالت «فقط توابع» (source.php، terms.php، …)
-    require_once $bm_bot_dir . '/media.php';  // ثبت ویدیو/آلبوم با موتور پست‌ساز (مشترک با ارسال خودکار bot/auto.php)
+    require_once $bm_bot_dir . '/media.php';  // ثبت ویدیو/آلبوم/پادکست/ریمیکس با موتور پست‌ساز (مشترک با ارسال خودکار bot/auto.php و فول آرشیو)
 
     try {
         $result = bm_media_import($type, $p, ['artist' => $artist, 'song' => $song, 'artist_en' => $artist_en], $same_title === '1');

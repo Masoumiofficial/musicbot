@@ -31,8 +31,10 @@ $bot_dl_subdomain = "dl";
  |                                      عوامل + متن ترانه)؛ اگر صفحه خوانده نشد یا لینک فایل نداشت، API قدیمی پشتیبان است
  |                   'page' = فقط صفحه      'api' = فقط API قدیمی (رفتار قبلی)
  |  $bot_source_artist_url : صفحه‌ی فهرست آهنگ‌های یک هنرمند برای «آرشیو هنرمندان» ({artist} = نامک انگلیسی هنرمند)
- |  $bot_source_artist_video_url / $bot_source_artist_album_url : همان برای تب‌های «موزیک ویدیوها» و «آلبوم‌ها»ی آرشیو
- |                   (خالی = از $bot_source_artist_url ساخته می‌شود: /musics → /videos و /albums)
+ |  $bot_source_artist_video_url / _album_url / _podcast_url / _remix_url : همان برای تب‌های «موزیک ویدیوها»، «آلبوم‌ها»،
+ |                   «پادکست‌ها» و «ریمیکس‌ها»ی آرشیو (خالی = از $bot_source_artist_url ساخته می‌شود: /musics → /videos، /albums، /podcasts، /remix)
+ |  $bot_fullarchive_sitemap : نقشه‌ی سایت اصلی سایت مبدأ (sitemap index) برای «فول آرشیو» (full-archive/) — فهرست همه‌ی پست‌ها
+ |                   (post-sitemap*.xml) و همه‌ی هنرمندان (artists-sitemap*.xml) از همین‌جا خوانده می‌شود
  |  آزمایش: bot/source-test.php?url=لینک-آهنگ   و   bot/source-test.php?feed=1
  |
  |  ارسال خودکار موزیک ویدیو و آلبوم (auto.php) — نقشه‌ی سایت فقط تک‌آهنگ دارد؛ ویدیو/آلبوم از فهرست‌های عمومی سایت مبدأ خوانده
@@ -53,6 +55,9 @@ $bot_source_parser           = 'auto';
 $bot_source_artist_url       = 'https://www.mybia2music.com/artists/{artist}/musics';
 $bot_source_artist_video_url = 'https://www.mybia2music.com/artists/{artist}/videos';
 $bot_source_artist_album_url = 'https://www.mybia2music.com/artists/{artist}/albums';
+$bot_source_artist_podcast_url = 'https://www.mybia2music.com/artists/{artist}/podcasts';
+$bot_source_artist_remix_url   = 'https://www.mybia2music.com/artists/{artist}/remix';
+$bot_fullarchive_sitemap       = 'https://www.mybia2music.com/sitemap.xml';
 $bot_auto_video       = true;
 $bot_auto_album       = true;
 $bot_auto_video_url   = 'https://www.mybia2music.com/videos';

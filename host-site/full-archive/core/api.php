@@ -1,0 +1,252 @@
+<?php
+/**
+ * فول آرشیو — واسط JSON (همه‌ی کارها از صفحه‌ی index.php با جاوااسکریپت صدا زده می‌شوند)
+ *
+ * action (GET یا POST):
+ *   stats                      آمار فهرست محلی + وضعیت نقشه‌ها
+ *   plan     [force=1]         (POST) فهرست فایل‌های نقشه‌ی سایت مبدأ که باید خوانده شوند (فقط تازه/تغییرکرده؛ force = همه)
+ *   step     url,lastmod,group (POST) خواندن یک فایل نقشه و ثبت ردیف‌هایش
+ *   finish                     (POST) بعد از آخرین step: تطبیق دوباره‌ی هنرمندان و شمارش
+ *   list     kind,status,artist,q,page,per,sort,id    فهرست صفحه‌بندی‌شده
+ *   ids      همان فیلترها (+limit)                    شناسه‌های قابل ارسال فیلتر جاری (برای ارسال دسته‌ای)
+ *   artists  q                 جست‌وجوی هنرمند
+ *   enrich   slug              (POST) خواندن پنج فهرست هنرمند در سایت مبدأ → نام فارسی و نوع قطعی ردیف‌های او
+ *   probe    id                (POST) خواندن صفحه‌ی یک آیتم → نوع واقعی، نام فارسی، کاور (بدون ارسال)
+ *   send     id,same_title     (POST) ارسال یک آیتم (تک‌آهنگ → ربات، بقیه → پست‌ساز)؛ نتیجه روی ردیف می‌نشیند
+ *   reset    confirm=1         (POST) پاک کردن فهرست محلی
+ *
+ * خروجی همیشه JSON با کد 200 (وضعیت در خود پاسخ: ok / error …)؛ همان ورود پنل ربات (HTTP Basic)
+ */
+
+$bm_root    = dirname(__DIR__, 2);
+$bm_docroot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
+$bm_bot_dir = is_file($bm_root . '/bot/auth.php') ? $bm_root . '/bot' : $bm_docroot . '/bot';
+if (!is_file($bm_bot_dir . '/auth.php')) {
+    http_response_code(500);
+    header('Content-Type: application/json; charset=utf-8');
+    exit(json_encode(['status' => 'error', 'reason' => 'setup', 'message' => 'auth.php not found: the full-archive folder must be deployed next to the bot folder.']));
+}
+require_once $bm_bot_dir . '/config.php';
+require_once $bm_bot_dir . '/auth.php';
+bm_require_auth();
+
+set_time_limit(0);
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
+
+function bmfa_json(array $data) {
+    $stray = '';
+    while (ob_get_level() > 0) {
+        $stray .= (string) ob_get_clean();
+    }
+    $stray = trim($stray);
+    if ($stray !== '' && (!isset($data['status']) || $data['status'] === 'error')) {
+        $data['stray'] = mb_substr(preg_replace('/\s+/u', ' ', strip_tags($stray)), 0, 300); // خطای PHP چاپ‌شده، برای عیب‌یابی
+    }
+    echo json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+function bmfa_fail($reason, $message, array $extra = []) {
+    bmfa_json(array_merge(['status' => 'error', 'reason' => $reason, 'message' => $message], $extra));
+}
+
+function bmfa_in($key, $default = '') {
+    if (isset($_POST[$key])) {
+        return is_array($_POST[$key]) ? $default : (string) $_POST[$key];
+    }
+    if (isset($_GET[$key])) {
+        return is_array($_GET[$key]) ? $default : (string) $_GET[$key];
+    }
+    return $default;
+}
+
+$action  = strtolower(trim(bmfa_in('action', 'stats')));
+$is_post = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
+$writes  = ['plan', 'step', 'finish', 'enrich', 'probe', 'send', 'reset'];
+if (in_array($action, $writes, true) && !$is_post) {
+    bmfa_fail('method', 'این عملیات فقط با POST انجام می‌شود.');
+}
+
+/* ---- وردپرس + کتابخانه‌ها (همان ترتیب archive/core/script.php) ---- */
+$bm_wp_load = is_file($bm_root . '/wp-load.php') ? $bm_root . '/wp-load.php' : $bm_docroot . '/wp-load.php';
+$bm_postsaz = is_dir($bm_root . '/postsaz') ? $bm_root . '/postsaz' : $bm_docroot . '/postsaz';
+if (!is_file($bm_wp_load)) {
+    bmfa_fail('setup', 'wp-load.php پیدا نشد؛ پوشه‌ی full-archive باید کنار wp-load.php سایت باشد.');
+}
+$bm_has_postsaz = is_file($bm_postsaz . '/engine.php') && is_file($bm_postsaz . '/config.php') && is_file($bm_bot_dir . '/media.php');
+
+ob_start(); // خروجی ناخواسته‌ی وردپرس/افزونه‌ها نباید JSON را خراب کند
+if ($bm_has_postsaz) {
+    require_once $bm_postsaz . '/config.php';
+}
+require_once $bm_wp_load;
+if ($bm_has_postsaz) {
+    require_once $bm_postsaz . '/engine.php'; // + bot/script.php در حالت «فقط توابع» (source.php، terms.php، …)
+    require_once $bm_bot_dir . '/media.php';
+} else {
+    require_once $bm_bot_dir . '/source.php';
+}
+require_once $bm_bot_dir . '/send.php';
+require_once __DIR__ . '/fullarchive.php';
+
+if (!bmfa_install()) {
+    bmfa_fail('db', 'جدول‌های فول آرشیو ساخته نشد (دسترسی CREATE TABLE کاربر دیتابیس را بررسی کنید).');
+}
+
+/** فیلترهای فهرست از ورودی */
+function bmfa_filters() {
+    return [
+        'kind'   => preg_replace('/[^a-z_]/', '', strtolower(bmfa_in('kind', 'all'))),
+        'status' => preg_replace('/[^a-z_]/', '', strtolower(bmfa_in('status', 'all'))),
+        'artist' => strtolower(trim(bmfa_in('artist', ''))),
+        'q'      => trim(bmfa_in('q', '')),
+        'page'   => (int) bmfa_in('page', '1'),
+        'per'    => (int) bmfa_in('per', '50'),
+        'sort'   => preg_replace('/[^a-z]/', '', strtolower(bmfa_in('sort', 'newest'))),
+        'id'     => (int) bmfa_in('id', '0'),
+    ];
+}
+
+switch ($action) {
+    case 'stats':
+        bmfa_json(['status' => 'ok', 'stats' => bmfa_stats(), 'kinds' => bmfa_kinds(), 'index_url' => bmfa_index_url(), 'postsaz' => $bm_has_postsaz]);
+        // no break — bmfa_json exits
+
+    case 'plan':
+        $plan = bmfa_plan(bmfa_in('force', '0') === '1');
+        if (!$plan['ok']) {
+            bmfa_fail('source', $plan['error']);
+        }
+        $queue = [];
+        foreach ($plan['queue'] as $sm) {
+            $queue[] = ['url' => $sm['url'], 'lastmod' => $sm['lastmod'], 'group' => $sm['group'], 'name' => basename((string) parse_url($sm['url'], PHP_URL_PATH))];
+        }
+        bmfa_json(['status' => 'ok', 'queue' => $queue, 'total' => $plan['total'], 'done' => $plan['done']]);
+        // no break
+
+    case 'step':
+        $url   = trim(bmfa_in('url', ''));
+        $index = bmfa_index_url();
+        $host  = strtolower((string) parse_url($url, PHP_URL_HOST));
+        $ihost = strtolower((string) parse_url($index, PHP_URL_HOST));
+        if ($url === '' || !filter_var($url, FILTER_VALIDATE_URL) || $host === '' || $host !== $ihost) {
+            bmfa_fail('input', 'آدرس فایل نقشه معتبر نیست (باید روی همان دامنه‌ی نقشه‌ی سایت مبدأ باشد).');
+        }
+        $group = bmfa_in('group', '');
+        $step  = bmfa_step($url, trim(bmfa_in('lastmod', '')), in_array($group, ['post', 'artist'], true) ? $group : '');
+        if (!$step['ok']) {
+            bmfa_fail('source', basename((string) parse_url($url, PHP_URL_PATH)) . ': ' . $step['error'], ['count' => 0, 'new' => 0]);
+        }
+        bmfa_json(['status' => 'ok', 'count' => $step['count'], 'new' => $step['new'], 'group' => $step['group']]);
+        // no break
+
+    case 'finish':
+        $rounds  = 0;
+        $matched = 0;
+        do {
+            $re = bmfa_rematch(4000, $rounds === 0 && bmfa_in('all', '0') === '1');
+            $matched += $re['matched'];
+            $rounds++;
+        } while ($re['remaining'] > 0 && $re['scanned'] > 0 && $rounds < 60);
+        $artists = bmfa_recount_artists();
+        bmfa_json(['status' => 'ok', 'matched' => $matched, 'artists_with_items' => $artists, 'stats' => bmfa_stats()]);
+        // no break
+
+    case 'list':
+        $f    = bmfa_filters();
+        $data = bmfa_list($f);
+        $data['status'] = 'ok';
+        $data['artist_info'] = $f['artist'] !== '' ? bmfa_artist($f['artist']) : null;
+        bmfa_json($data);
+        // no break
+
+    case 'ids':
+        $f = bmfa_filters();
+        bmfa_json(['status' => 'ok', 'ids' => bmfa_ids($f, (int) bmfa_in('limit', '300'))]);
+        // no break
+
+    case 'artists':
+        bmfa_json(['status' => 'ok', 'artists' => bmfa_artists(bmfa_in('q', ''), 30)]);
+        // no break
+
+    case 'enrich':
+        $slug = strtolower(trim(bmfa_in('slug', '')));
+        $en   = bmfa_enrich_artist($slug);
+        bmfa_json([
+            'status'  => $en['ok'] ? 'ok' : 'error',
+            'reason'  => $en['ok'] ? 'done' : 'source',
+            'message' => $en['ok']
+                ? ('فهرست‌های ' . ($en['artist'] !== '' ? $en['artist'] : $slug) . ' خوانده شد: ' . $en['updated'] . ' ردیف به‌روز، ' . $en['added'] . ' ردیف تازه' . (!empty($en['errors']) ? ' — ' . implode(' / ', $en['errors']) : ''))
+                : implode(' / ', $en['errors']),
+            'artist'  => bmfa_artist($slug),
+            'types'   => $en['types'],
+        ]);
+        // no break
+
+    case 'probe':
+        $row = bmfa_row((int) bmfa_in('id', '0'));
+        if (!$row) {
+            bmfa_fail('input', 'آیتم در فهرست پیدا نشد.');
+        }
+        $probe = bm_send_probe((string) $row->url);
+        if (!$probe['ok']) {
+            bmfa_fail('source', $probe['error']);
+        }
+        global $wpdb;
+        $data   = ['kind' => $probe['kind'], 'sure' => 1];
+        $format = ['%s', '%d'];
+        if ($probe['artist'] !== '' || $probe['song'] !== '') {
+            $data['artist'] = mb_substr($probe['artist'], 0, 190);
+            $data['song']   = mb_substr($probe['song'], 0, 300);
+            array_push($format, '%s', '%s');
+        }
+        if ($probe['image'] !== '') {
+            $data['image'] = substr($probe['image'], 0, 500);
+            $format[]      = '%s';
+        }
+        $wpdb->update(bmfa_table(), $data, ['source_id' => (int) $row->source_id], $format, ['%d']);
+        $fresh = bmfa_row((int) $row->source_id);
+        bmfa_json([
+            'status'    => 'ok',
+            'kind'      => $probe['kind'],
+            'label'     => bm_send_kind_label($probe['kind']),
+            'sendable'  => $probe['type'] !== '',
+            'has_file'  => (bool) $probe['has_file'],
+            'date'      => $probe['date'],
+            'album_url' => $probe['album_url'],
+            'artist_en' => $probe['artist_en'],
+            'song_en'   => $probe['song_en'],
+            'row'       => $fresh ? bmfa_row_json($fresh) : null,
+        ]);
+        // no break
+
+    case 'send':
+        ignore_user_abort(true); // بستن تب وسط کار، پست نیمه‌کاره نگذارد
+        $id = (int) bmfa_in('id', '0');
+        if ($id <= 0) {
+            bmfa_fail('input', 'شناسه‌ی آیتم معتبر نیست.');
+        }
+        try {
+            $result = bmfa_send($id, bmfa_in('same_title', '0') === '1');
+        } catch (Throwable $e) {
+            $result = bm_send_result('error', 'fatal', 'خطای اجرا: ' . $e->getMessage() . ' (' . basename($e->getFile()) . ':' . $e->getLine() . ')');
+            bmfa_mark($id, $result);
+            $fresh = bmfa_row($id);
+            $result['row'] = $fresh ? bmfa_row_json($fresh) : null;
+        }
+        bmfa_json($result);
+        // no break
+
+    case 'reset':
+        if (bmfa_in('confirm', '0') !== '1') {
+            bmfa_fail('input', 'برای پاک کردن فهرست، confirm=1 لازم است.');
+        }
+        bmfa_reset();
+        bmfa_install();
+        bmfa_json(['status' => 'ok', 'stats' => bmfa_stats()]);
+        // no break
+
+    default:
+        bmfa_fail('input', 'action ناشناخته: ' . $action);
+}

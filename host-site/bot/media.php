@@ -1,13 +1,16 @@
 <?php
 /**
- * ثبت موزیک ویدیو و آلبوم از صفحه‌ی سایت مبدأ با موتور پست‌ساز (postsaz/engine.php)
- * — مشترک بین «آرشیو هنرمندان» (تب‌های موزیک ویدیوها و آلبوم‌ها؛ archive/core/script.php) و «ارسال خودکار» (bot/auto.php)
+ * ثبت موزیک ویدیو، آلبوم، پادکست و ریمیکس از صفحه‌ی سایت مبدأ با موتور پست‌ساز (postsaz/engine.php)
+ * — مشترک بین «آرشیو هنرمندان» (تب‌های موزیک ویدیوها / آلبوم‌ها / پادکست‌ها / ریمیکس‌ها؛ archive/core/script.php)،
+ *   «ارسال خودکار» (bot/auto.php) و «فول آرشیو» (full-archive/ از راه bot/send.php)
  *
- * script.php ربات فقط تک‌آهنگ ثبت می‌کند؛ این فایل برای ویدیو و آلبوم:
+ * script.php ربات فقط تک‌آهنگ (با عنوان «دانلود آهنگ …») ثبت می‌کند؛ این فایل برای بقیه‌ی نوع‌ها:
  *   ۱) صفحه‌ی مبدأ را می‌خواند (bot/source.php): نام‌ها، کاور، تاریخ انتشار، ژانر/حال‌وهوا/عوامل
- *   ۲) ویدیو: لینک کیفیت‌های 1080/720/480 — آلبوم: فهرست قطعه‌ها از صفحه‌ی آلبوم و لینک 320/128 هر قطعه از صفحه‌ی خودش
- *   ۳) همان فیلدهای فرم پست‌ساز را پر می‌کند و ps_run('video' | 'album') را صدا می‌زند (عنوان، دسته، ACF، متاها، کاور،
- *      انتقال فایل‌ها به هاست دانلود با hostdl/video.php و hostdl/album.php — همه مثل ثبت دستی در پست‌ساز)
+ *   ۲) ویدیو: لینک کیفیت‌های 1080/720/480 — آلبوم: فهرست قطعه‌ها از صفحه‌ی آلبوم و لینک 320/128 هر قطعه از صفحه‌ی خودش —
+ *      پادکست / ریمیکس (و هر نوع تک‌فایلی postsaz/config.php): لینک 320/128 خود صفحه + متن ترانه
+ *   ۳) همان فیلدهای فرم پست‌ساز را پر می‌کند و ps_run('video' | 'album' | 'single') را صدا می‌زند (عنوان الگوی همان نوع —
+ *      «دانلود پادکست … از …»، «دانلود ریمیکس … از …» — دسته، ACF، متاها، کاور، پوشه‌ی هاست دانلود همان نوع،
+ *      انتقال فایل‌ها با hostdl/video.php، album.php و music.php — همه مثل ثبت دستی در پست‌ساز)
  *   ۴) مثل ربات، متای _bm_source_url را روی پست می‌گذارد (وضعیت «ثبت شده» در آرشیو؛ تشخیص تکراری در ارسال خودکار)
  *      و ترم‌های ژانر/حال‌وهوا/عوامل را می‌سازد
  *
@@ -158,20 +161,23 @@ function bm_media_report_row(array $report, $label) {
 }
 
 /**
- * ورودی اصلی: ثبت یک موزیک ویدیو یا آلبوم از لینک صفحه‌ی مبدأ
- *   $type  : video | album
+ * ورودی اصلی: ثبت یک موزیک ویدیو، آلبوم، پادکست یا ریمیکس از لینک صفحه‌ی مبدأ
+ *   $type  : video | album | podcast | remix (کلید نوع در postsaz/config.php؛ هر نوع تک‌فایلی دیگر آن فایل هم پذیرفته می‌شود)
  *   $hints : ['artist' => نام فارسی خواننده از فهرست, 'song' => نام فارسی اثر از فهرست, 'artist_en' => نام انگلیسی خواننده (از نامک جستجو)]
  *            نام‌های فارسی فهرست (همان‌هایی که وضعیت و عنوان در آرشیو با آن‌ها حساب شده) بر نام‌های صفحه مقدم‌اند
  *   $same_title : true = اگر عنوان تکراری بود با شماره ثبت شود
  */
 function bm_media_import($type, $url, array $hints, $same_title) {
-    $type = (string) $type;
-    if (!in_array($type, ['video', 'album'], true)) {
-        return bm_media_result('error', 'input', 'نوع نامعتبر است (video یا album).');
+    $type     = (string) $type;
+    $type_cfg = $type !== '' ? ps_type($type) : null;
+    if (!$type_cfg && in_array($type, ['video', 'album'], true)) {
+        $type_cfg = ps_module_type($type); // کلید نوع در config عوض شده ولی ماژول هست
     }
-    $type_cfg = ps_module_type($type);
     if (!$type_cfg) {
-        return bm_media_result('error', 'config', 'نوع «' . ($type === 'video' ? 'موزیک ویدیو' : 'آلبوم') . '» در postsaz/config.php تعریف نشده است.');
+        return bm_media_result('error', 'config', 'نوع «' . $type . '» در postsaz/config.php تعریف نشده است (video، album، podcast، remix …).');
+    }
+    if (!in_array($type_cfg['module'], ['video', 'album', 'single'], true)) {
+        return bm_media_result('error', 'input', 'نوع «' . $type . '» قابل ثبت از لینک مبدأ نیست (ماژول ' . $type_cfg['module'] . ').');
     }
 
     // همین لینک قبلاً ثبت شده (متای _bm_source_url) → مثل ربات همیشه رد می‌شود
@@ -199,6 +205,9 @@ function bm_media_import($type, $url, array $hints, $same_title) {
     if ($artist === '' || $song === '') {
         return bm_media_result('error', 'names', 'نام خواننده یا نام اثر از صفحه‌ی مبدأ به دست نیامد' . (!empty($parsed['error']) ? ' — ' . $parsed['error'] : ''));
     }
+    if ($type_cfg['key'] === 'remix' && function_exists('bm_source_strip_remix_tag')) {
+        $song = bm_source_strip_remix_tag($song); // «برقصا (ریمیکس)» → «برقصا»؛ عنوان خودش «دانلود ریمیکس … از …» است (آرشیو هم همین را حساب می‌کند)
+    }
 
     $ctx = [
         'type'       => $type,
@@ -214,7 +223,81 @@ function bm_media_import($type, $url, array $hints, $same_title) {
         'artist_en'  => bm_clean_text(isset($hints['artist_en']) ? $hints['artist_en'] : ''),
         'same_title' => (bool) $same_title,
     ];
-    return $type === 'video' ? bm_media_video($ctx) : bm_media_album($ctx);
+    if ($type_cfg['module'] === 'video') {
+        return bm_media_video($ctx);
+    }
+    return $type_cfg['module'] === 'album' ? bm_media_album($ctx) : bm_media_single($ctx);
+}
+
+/* -------------------------------------------------------
+ |  تک‌فایلی: پادکست / ریمیکس (ماژول single پست‌ساز — همان فرم «تک‌آهنگ» پست‌ساز با نوع podcast / remix)
+ * ------------------------------------------------------ */
+
+function bm_media_single(array $ctx) {
+    $page = $ctx['page'];
+    $u320 = isset($page['music320']) ? trim((string) $page['music320']) : '';
+    $u128 = isset($page['music128']) ? trim((string) $page['music128']) : '';
+    if ($u320 === '' && $u128 === '') {
+        $kind_note = ($ctx['kind'] !== '' && $ctx['kind'] !== 'music') ? ' (نوع صفحه: ' . bm_source_kind_label($ctx['kind']) . ')' : '';
+        return bm_media_result('error', 'nofile', 'در صفحه‌ی مبدأ لینک فایل (320/128) پیدا نشد؛ پست ساخته نشد' . $kind_note
+            . ' — bot/source-test.php?url=… را روی همین لینک باز کنید');
+    }
+
+    // نام‌های انگلیسی: نام فایل «Artist - Song.mp3» → صفحه (JSON-LD / نامک خواننده) → نامک جستجو / نامک لینک
+    $file      = bm_source_names_from_file($u320 !== '' ? $u320 : $u128);
+    $artist_en = $file['artist_en'] !== '' ? $file['artist_en'] : (!empty($page['artist_en']) ? $page['artist_en'] : $ctx['artist_en']);
+    $song_en   = $file['song_en'] !== '' ? $file['song_en'] : (!empty($page['song_en']) ? $page['song_en'] : '');
+    if ($song_en === '') {
+        $song_en = bm_media_slug_name($ctx['url'], bm_media_slugify($artist_en));
+    }
+    $artist_en = bm_clean_text($artist_en);
+    $song_en   = bm_clean_text($song_en);
+    $english   = ps_check_english($artist_en, $song_en);
+    if ($english !== '') {
+        return bm_media_result('error', 'names', 'نام انگلیسی خواننده/اثر از صفحه‌ی مبدأ به دست نیامد (' . $english . ')');
+    }
+
+    $dup = bm_media_duplicate($ctx['type_cfg'], $ctx['artist'], $ctx['song'], $artist_en, $song_en, $ctx['same_title']);
+    if ($dup['exists']) {
+        return bm_media_result('exists', 'title', 'پستی با همین عنوان هست (ID ' . $dup['exists'] . ': ' . get_the_title($dup['exists']) . ')', [
+            'post_id' => (int) $dup['exists'],
+            'link'    => get_permalink($dup['exists']),
+            'title'   => $dup['title'],
+        ]);
+    }
+
+    $fields = [
+        'module'       => 'single',
+        'type'         => $ctx['type_cfg']['key'],
+        'artist'       => $ctx['artist'],
+        'song'         => $dup['song'],
+        'artist_en'    => $artist_en,
+        'song_en'      => $dup['song_en'],
+        'cover_url'    => isset($page['image']) ? (string) $page['image'] : '',
+        'release_date' => !empty($page['date_jalali']) ? (string) $page['date_jalali'] : (isset($page['date']) ? (string) $page['date'] : ''),
+        'post_status'  => 'publish',
+        'music320_url' => $u320,
+        'music128_url' => $u128,
+        'music_text'   => isset($page['matnmusic']) ? (string) $page['matnmusic'] : '',
+        'composer'     => isset($page['composer']) ? (string) $page['composer'] : '',
+        'arranger'     => isset($page['regulator']) ? (string) $page['regulator'] : '',
+        'lyricist'     => isset($page['songwriter']) ? (string) $page['songwriter'] : '',
+        'mixmaster'    => isset($page['mix']) ? (string) $page['mix'] : '',
+        'guitar'       => isset($page['guitar']) ? (string) $page['guitar'] : '',
+        'publisher'    => isset($page['publisher']) ? (string) $page['publisher'] : '',
+        'genre'        => isset($page['style']) ? (string) $page['style'] : '',
+        'mood'         => isset($page['mood']) ? (string) $page['mood'] : '',
+        'info'         => '',
+    ];
+    bm_media_set_post($fields);
+
+    $report  = ps_run('single');
+    $notes   = [];
+    $notes[] = 'کیفیت‌ها: ' . implode('، ', array_filter([$u320 !== '' ? '320' : '', $u128 !== '' ? '128' : '']));
+    if ($dup['note'] !== '') {
+        $notes[] = $dup['note'];
+    }
+    return bm_media_finish($ctx, $report, $notes);
 }
 
 /* -------------------------------------------------------

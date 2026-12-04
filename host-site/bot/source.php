@@ -77,6 +77,74 @@ function bm_source_http_get($url, $timeout = 40) {
     return $out;
 }
 
+/**
+ * چند GET هم‌زمان (curl_multi) با همان تنظیمات bm_source_http_get — برای خواندن پنج فهرست یک هنرمند در آرشیو با یک رفت‌وبرگشت
+ * خروجی: [url => ['body', 'code', 'error', 'url']] به همان ترتیب ورودی؛ اگر curl_multi نبود، پشت‌سرهم خوانده می‌شود
+ */
+function bm_source_http_get_many(array $urls, $timeout = 40) {
+    $out  = [];
+    $urls = array_values(array_unique(array_filter(array_map('strval', $urls), 'strlen')));
+    if (empty($urls)) {
+        return $out;
+    }
+    if (!function_exists('curl_multi_init') || count($urls) === 1) {
+        foreach ($urls as $url) {
+            $out[$url] = bm_source_http_get($url, $timeout);
+        }
+        return $out;
+    }
+    $multi   = curl_multi_init();
+    $handles = [];
+    foreach ($urls as $url) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_MAXREDIRS      => 8,
+            CURLOPT_CONNECTTIMEOUT => 15,
+            CURLOPT_TIMEOUT        => (int) $timeout,
+            CURLOPT_SSL_VERIFYPEER => false,
+            CURLOPT_SSL_VERIFYHOST => false,
+            CURLOPT_ENCODING       => '',
+            CURLOPT_USERAGENT      => bm_source_user_agent(),
+            CURLOPT_HTTPHEADER     => [
+                'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                'Accept-Language: fa-IR,fa;q=0.9,en;q=0.7',
+            ],
+        ]);
+        curl_multi_add_handle($multi, $ch);
+        $handles[$url] = $ch;
+    }
+    $active = null;
+    do {
+        $status = curl_multi_exec($multi, $active);
+        if ($active) {
+            curl_multi_select($multi, 1.0);
+        }
+    } while ($active && $status === CURLM_OK);
+    foreach ($handles as $url => $ch) {
+        $body  = curl_multi_getcontent($ch);
+        $errno = curl_errno($ch);
+        $row   = ['body' => is_string($body) ? $body : '', 'code' => (int) curl_getinfo($ch, CURLINFO_HTTP_CODE), 'error' => $errno ? (string) curl_error($ch) : '', 'url' => $url];
+        if ($row['error'] === '' && $row['code'] === 0 && $row['body'] === '') {
+            $row['error'] = 'پاسخی از سرور نرسید';
+        }
+        $final = curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
+        if (is_string($final) && $final !== '') {
+            $row['url'] = $final;
+        }
+        curl_multi_remove_handle($multi, $ch);
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch);
+        }
+        $out[$url] = $row;
+    }
+    if (PHP_VERSION_ID < 80000) {
+        curl_multi_close($multi);
+    }
+    return $out;
+}
+
 /* -------------------------------------------------------
  |  فهرست آیتم‌های جدید (فید RSS / Atom یا نقشه‌ی سایت)
  * ------------------------------------------------------ */
@@ -380,6 +448,26 @@ function bm_source_parse($html, $url = '') {
     /* --- متن ترانه --- */
     $lyrics = $kind === 'music' ? bm_source_lyrics($body, $song) : '';
 
+    /* --- صفحه‌ی قطعه‌ی آلبوم: لینک صفحه‌ی خودِ آلبوم (JSON-LD inAlbum یا لینک «…-album» صفحه) — برای پیشنهاد «آلبوم را بفرستید» --- */
+    $album_url = '';
+    if (!empty($main['inAlbum'])) {
+        $in_album = $main['inAlbum'];
+        if (isset($in_album[0]) && is_array($in_album[0])) {
+            $in_album = $in_album[0];
+        }
+        if (is_array($in_album)) {
+            foreach (['url', '@id', 'mainEntityOfPage'] as $key) {
+                if (!empty($in_album[$key]) && is_string($in_album[$key]) && preg_match('#^https?://#i', $in_album[$key])) {
+                    $album_url = trim($in_album[$key]);
+                    break;
+                }
+            }
+        }
+        if ($album_url === '' && preg_match('#\bhref=(["\'])([^"\']*?/\d{4,}/[^"\'/?\#]*-album(?:-\d+)?/?)\1#iu', $body, $m)) {
+            $album_url = bm_source_abs_url(html_entity_decode($m[2], ENT_QUOTES | ENT_HTML5, 'UTF-8'), $url);
+        }
+    }
+
     /* --- تاریخ انتشار: JSON-LD (میلادی) + «تاریخ انتشار: 1405/08/30» صفحه (شمسی) --- */
     $date = isset($main['datePublished']) && is_string($main['datePublished']) ? trim($main['datePublished']) : '';
     if ($date === '') {
@@ -419,6 +507,7 @@ function bm_source_parse($html, $url = '') {
         'genre_slug'   => $genre_slug,
         'mood_slug'    => $mood_slug,
         'crew_links'   => $crew_links,
+        'album_url'    => $album_url,
         'source'       => 'page',
     ];
     if ($ld['type'] === '') {
@@ -895,10 +984,11 @@ function bm_source_artist_listing($html, $base = '') {
     }
     $body = bm_source_body($html);
 
-    // نام هنرمند از عنوان بخش/صفحه: «جدیدترین آهنگ‌های شاهین بنان» / «موزیک ویدیوهای فرزاد فرزین» / «آلبوم‌های رضا بهرام»
+    // نام هنرمند از عنوان بخش/صفحه: «جدیدترین آهنگ‌های شاهین بنان» / «موزیک ویدیوهای فرزاد فرزین» / «آلبوم‌های رضا بهرام» /
+    // «پادکست‌های دی جی داریوش مالمیر» / «ریمیکس‌های محسن چاوشی»
     $artist = '';
     foreach ([bm_source_meta($html, 'property', 'og:title'), preg_match('#<title[^>]*>(.*?)</title>#isu', $html, $m) ? $m[1] : '', $body] as $hay) {
-        if (preg_match('/(?:آهنگ|موزیک[\s\x{200C}]*وید[یئ]و|وید[یئ]و|آلبوم|تیزر|ریمیکس)[\s\x{200C}]*های\s+([^<>|«»]{2,80}?)\s*(?:[|<«»]|$)/u', (string) $hay, $m)) {
+        if (preg_match('/(?:آهنگ|موزیک[\s\x{200C}]*وید[یئ]و|وید[یئ]و|آلبوم|تیزر|ریمیکس|پادکست|مداحی)[\s\x{200C}]*های\s+([^<>|«»]{2,80}?)\s*(?:[|<«»]|$)/u', (string) $hay, $m)) {
             $artist = bm_source_text($m[1]);
             if ($artist !== '') {
                 break;
@@ -1227,6 +1317,44 @@ function bm_source_album_tracks($html, $base = '', $self_url = '') {
 
 /** برچسب فارسی نوع صفحه برای گزارش */
 function bm_source_kind_label($kind) {
-    $labels = ['album' => 'آلبوم (یا قطعه‌ای از آلبوم)', 'video' => 'موزیک ویدیو', 'playlist' => 'پلی‌لیست', 'music' => 'تک‌آهنگ'];
+    $labels = [
+        'album'    => 'آلبوم (یا قطعه‌ای از آلبوم)',
+        'video'    => 'موزیک ویدیو',
+        'playlist' => 'پلی‌لیست',
+        'music'    => 'تک‌آهنگ',
+        'podcast'  => 'پادکست',
+        'remix'    => 'ریمیکس',
+        'track'    => 'قطعه‌ی داخل آلبوم',
+    ];
     return isset($labels[$kind]) ? $labels[$kind] : '';
+}
+
+/**
+ * زیرنوع صفحه‌ی تک‌آهنگ از ژانر صفحه: پادکست (ژانر «پادکست» / نامک genre/podcast) یا ریمیکس (ژانر «ریمیکس») — وگرنه ''
+ * (سایت مبدأ پادکست و ریمیکس را هم «آهنگ» نشان می‌دهد؛ فقط ژانر و فهرست‌های /category/podcasts و /category/remix فرق دارند)
+ */
+function bm_source_subkind(array $result) {
+    $slug  = strtolower(isset($result['genre_slug']) ? (string) $result['genre_slug'] : '');
+    $style = isset($result['style']) ? (string) $result['style'] : '';
+    if ($slug === 'podcast' || $slug === 'podcasts' || preg_match('/پادکست|podcast/iu', $style)) {
+        return 'podcast';
+    }
+    if (strpos($slug, 'remix') !== false || preg_match('/ر[یي]?میکس|remix/iu', $style)) {
+        return 'remix';
+    }
+    return '';
+}
+
+/**
+ * نام اثر ریمیکس بدون برچسب خالیِ «(ریمیکس)» / «ریمیکس» در انتها: «برقصا (ریمیکس)» → «برقصا»، «ستمگر ریمیکس» → «ستمگر»
+ * — چون عنوان پست خودش «دانلود ریمیکس … از …» است. «برقصا (ریمیکس عابد)» دست نمی‌خورد (نام ریمیکسر اطلاعات است).
+ */
+function bm_source_strip_remix_tag($song) {
+    $song    = trim((string) $song);
+    $cleaned = preg_replace('/\s*[\(\[（]\s*ر[یي]?میکس\s*[\)\]）]\s*$/u', '', $song);
+    if ($cleaned === $song) {
+        $cleaned = preg_replace('/\s+ر[یي]?میکس\s*$/u', '', $song);
+    }
+    $cleaned = trim((string) $cleaned);
+    return ($cleaned !== '' && preg_match('/\p{L}|\d/u', $cleaned)) ? $cleaned : $song;
 }

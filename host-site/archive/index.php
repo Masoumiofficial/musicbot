@@ -18,45 +18,79 @@ $bm_wp_load = is_file(dirname(__DIR__) . '/wp-load.php')
     : rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\') . '/wp-load.php';
 require_once $bm_wp_load;
 require_once $bm_bot_dir . '/source.php'; // خواندن صفحه‌ی هنرمند سایت مبدأ (ساختار جدید بیاتوموزیک)
-// الگوی عنوان موزیک ویدیو / آلبوم از تنظیمات پست‌ساز (postsaz/config.php) — برای تشخیص «ثبت شده / هم‌نام» در آن دو تب
+// الگوی عنوان موزیک ویدیو / آلبوم / پادکست / ریمیکس از تنظیمات پست‌ساز (postsaz/config.php) — برای تشخیص «ثبت شده / هم‌نام» در آن تب‌ها
 if (is_file(dirname(__DIR__) . '/postsaz/config.php')) {
     require_once dirname(__DIR__) . '/postsaz/config.php';
 }
 set_time_limit(0);
 
-// نوع آرشیو: آهنگ‌ها (ربات) | موزیک ویدیوها | آلبوم‌ها (پست‌ساز) — ?type=music|video|album
+// نمای اولیه‌ی فهرست: all (همه‌ی آثار به تفکیک نوع) یا یکی از نوع‌ها — ?type=music|video|album|podcast|remix (لینک‌های قدیمی هم کار می‌کنند)
 $archive_types = bm_archive_types();
-$archive_type  = bm_archive_type(isset($_GET['type']) ? (string) $_GET['type'] : 'music');
-$archive_kind  = $archive_types[$archive_type]; // label / plural / icon
+$archive_view  = isset($_GET['type']) ? strtolower(trim((string) $_GET['type'])) : 'all';
+if ($archive_view !== 'all' && !isset($archive_types[$archive_view])) {
+    $archive_view = 'all';
+}
 
-// فهرست آهنگ‌ها (یا ویدیوها / آلبوم‌ها)ی هنرمند از سایت مبدأ + وضعیت هر کدام در سایت
-$archive_items     = [];
+// یک جستجو = همه‌ی آثار هنرمند: پنج فهرست سایت مبدأ (آهنگ‌ها، موزیک ویدیوها، آلبوم‌ها، پادکست‌ها، ریمیکس‌ها) هم‌زمان خوانده می‌شوند
+// و هر کدام با وضعیتشان در سایت (ثبت شده / قدیمی / هم‌نام / جدید) در یک صفحه و به تفکیک نوع نشان داده می‌شوند
+$archive_groups    = []; // type => ['items', 'error', 'url', 'stats']
 $archive_query     = '';
 $archive_error     = '';
 $archive_artist_en = '';
+$archive_listing   = ''; // آدرس فهرست آهنگ‌ها (برای پیام خطا)
 if (!empty($_GET['artist'])) {
     $archive_query     = sanitize_text_field(wp_unslash($_GET['artist']));
     $artist_slug       = strtolower(trim(preg_replace('/[\s_]+/u', '-', trim($archive_query)), '-'));
-    $archive_artist_en = bm_source_slug_words($artist_slug); // «farzad-farzin» → «Farzad Farzin» (پشتیبان نام انگلیسی برای ویدیو/آلبوم)
-    // آدرس صفحه‌ی هنرمند: bot/config.php ($bot_source_artist_url / _video_url / _album_url، {artist} = نامک)
-    $b2m_url  = bm_archive_listing_url($archive_type, $artist_slug);
-    $response = bm_source_http_get($b2m_url, 40);
-    if ($response['body'] === '' || $response['code'] >= 400) {
-        $archive_error = 'صفحه‌ی هنرمند از سایت مبدأ دریافت نشد (' . ($response['error'] !== '' ? 'cURL: ' . $response['error'] : 'HTTP ' . $response['code']) . ')؛ نام انگلیسی هنرمند را بررسی کنید.';
-    } else {
-        $archive_items = bm_archive_classify_items(bm_archive_parse_listing($response['body'], $b2m_url, $archive_type), $wpdb);
-        if (empty($archive_items)) {
-            $archive_error = 'در صفحه‌ی هنرمند ' . $archive_kind['label'] . 'ی پیدا نشد؛ نام انگلیسی هنرمند (نامک صفحه‌ی او در سایت مبدأ) را بررسی کنید'
-                . ($archive_type !== 'music' ? ' — شاید این هنرمند در سایت مبدأ ' . $archive_kind['label'] . ' ندارد.' : '.');
+    $archive_artist_en = bm_source_slug_words($artist_slug); // «farzad-farzin» → «Farzad Farzin» (پشتیبان نام انگلیسی برای ویدیو/آلبوم/پادکست/ریمیکس)
+    // آدرس صفحه‌های هنرمند: bot/config.php ($bot_source_artist_url / _video_url / _album_url / _podcast_url / _remix_url، {artist} = نامک)
+    $archive_urls = [];
+    foreach ($archive_types as $type_key => $type_info) {
+        $archive_urls[$type_key] = bm_archive_listing_url($type_key, $artist_slug);
+    }
+    $archive_listing   = $archive_urls['music'];
+    $archive_responses = bm_source_http_get_many(array_values($archive_urls), 40); // پنج درخواست هم‌زمان
+    $archive_failed    = 0;
+    foreach ($archive_types as $type_key => $type_info) {
+        $url      = $archive_urls[$type_key];
+        $response = isset($archive_responses[$url]) ? $archive_responses[$url] : ['body' => '', 'code' => 0, 'error' => 'پاسخی از سرور نرسید'];
+        $group    = ['items' => [], 'error' => '', 'url' => $url, 'stats' => ['total' => 0, 'published' => 0, 'legacy' => 0, 'dup_title' => 0, 'pending' => 0, 'ready' => 0]];
+        if ($response['body'] === '' || $response['code'] >= 400) {
+            if ((int) $response['code'] === 404) {
+                $group['error'] = 'صفحه‌ی ' . $type_info['plural'] . 'ی این هنرمند در سایت مبدأ نیست (404).';
+            } else {
+                $group['error'] = 'فهرست ' . $type_info['plural'] . ' از سایت مبدأ دریافت نشد (' . ($response['error'] !== '' ? 'cURL: ' . $response['error'] : 'HTTP ' . $response['code']) . ').';
+                $archive_failed++;
+            }
+        } else {
+            $group['items'] = bm_archive_classify_items(bm_archive_parse_listing($response['body'], $url, $type_key), $wpdb);
+        }
+        $group['stats']['total'] = count($group['items']);
+        foreach ($group['items'] as $item) {
+            $group['stats'][$item['state']]++;
+        }
+        $group['stats']['ready']   = $group['stats']['pending'] + $group['stats']['dup_title'];
+        $archive_groups[$type_key] = $group;
+    }
+    $archive_total = 0;
+    foreach ($archive_groups as $group) {
+        $archive_total += $group['stats']['total'];
+    }
+    if ($archive_total === 0) {
+        if ($archive_failed === count($archive_types)) {
+            $archive_error = 'صفحه‌های هنرمند از سایت مبدأ دریافت نشد (' . $archive_groups['music']['error'] . ')؛ اتصال سرور به سایت مبدأ و نام انگلیسی هنرمند را بررسی کنید.';
+        } else {
+            $archive_error = 'برای این نام در سایت مبدأ هیچ اثری (آهنگ، موزیک ویدیو، آلبوم، پادکست یا ریمیکس) پیدا نشد؛ نام انگلیسی هنرمند (نامک صفحه‌ی او در سایت مبدأ) را بررسی کنید.';
         }
     }
 }
 
-$archive_stats = ['total' => count($archive_items), 'published' => 0, 'legacy' => 0, 'dup_title' => 0, 'pending' => 0];
-foreach ($archive_items as $item) {
-    $archive_stats[$item['state']]++;
+// جمع کل همه‌ی نوع‌ها (کارت‌های آمار با جاوااسکریپت بر اساس تبِ فعال به‌روز می‌شوند)
+$archive_stats = ['total' => 0, 'published' => 0, 'legacy' => 0, 'dup_title' => 0, 'pending' => 0, 'ready' => 0];
+foreach ($archive_groups as $group) {
+    foreach ($group['stats'] as $key => $value) {
+        $archive_stats[$key] += $value;
+    }
 }
-$archive_stats['ready'] = $archive_stats['pending'] + $archive_stats['dup_title'];
 ?>
 <!doctype html>
 <html lang="fa" dir="rtl">
@@ -64,18 +98,65 @@ $archive_stats['ready'] = $archive_stats['pending'] + $archive_stats['dup_title'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0f172a">
-<title>اسکریپت آرشیو هنرمندان — <?php echo esc_html($archive_kind['plural']); ?></title>
+<title>اسکریپت آرشیو هنرمندان<?php echo $archive_query !== '' ? ' — ' . esc_html($archive_query) : ''; ?></title>
 <link href="assets/style.css" rel="stylesheet" type="text/css">
 <script src="assets/jquery.js"></script>
 <script>
-// نوع این صفحه (music | video | album) — با هر ردیف به core/script.php فرستاده می‌شود
-window.bmArchiveType = <?php echo wp_json_encode($archive_type); ?>;
+// تب فعال فهرست: all یا music | video | album | podcast | remix — نوع هر ردیف (data-type دکمه‌ی ارسال) با آن به core/script.php فرستاده می‌شود
+window.bmArchiveView  = <?php echo wp_json_encode($archive_view); ?>;
+window.bmArchiveKinds = <?php echo wp_json_encode(array_map(function ($t) { return ['label' => $t['label'], 'plural' => $t['plural'], 'icon' => $t['icon']]; }, $archive_types)); ?>;
 // ارسال یک مطلب به ربات/پست‌ساز و به‌روزرسانی ردیف بر اساس نتیجه‌ی واقعی (ok / exists / error)
 window.bmArchive = (function ($) {
     "use strict";
 
-    // مهلت هر ارسال: دانلود فایل‌های بزرگ روی هاست دانلود طول می‌کشد — ویدیو (چند کیفیت) و آلبوم (همه‌ی قطعه‌ها + ZIP) بیشتر
-    const SEND_TIMEOUTS = {music: 600000, video: 1500000, album: 1800000}; // ۱۰ / ۲۵ / ۳۰ دقیقه
+    // مهلت هر ارسال: دانلود فایل‌های بزرگ روی هاست دانلود طول می‌کشد — ویدیو (چند کیفیت) و آلبوم (همه‌ی قطعه‌ها + ZIP) بیشتر؛
+    // پادکست (میکس‌های طولانی) هم بیشتر از آهنگ
+    const SEND_TIMEOUTS = {music: 600000, video: 1500000, album: 1800000, podcast: 900000, remix: 600000}; // ۱۰ / ۲۵ / ۳۰ / ۱۵ / ۱۰ دقیقه
+    // متن پنجره‌ی انتظار بر اساس نوع ردیف
+    const LOADER_TEXTS = {
+        music:   'لطفاً تا پایان عملیات صفحه را نبندید...',
+        video:   'کیفیت‌های ویدیو به هاست دانلود منتقل می‌شوند؛ ممکن است چند دقیقه طول بکشد — صفحه را نبندید...',
+        album:   'صفحه‌ی آلبوم و صفحه‌ی هر قطعه خوانده می‌شود و فایل‌ها به هاست دانلود منتقل می‌شوند؛ ممکن است چند دقیقه طول بکشد — صفحه را نبندید...',
+        podcast: 'فایل‌های 320/128 پادکست به هاست دانلود منتقل می‌شوند؛ پادکست‌های طولانی چند دقیقه طول می‌کشند — صفحه را نبندید...',
+        remix:   'فایل‌های 320/128 ریمیکس به هاست دانلود منتقل می‌شوند — صفحه را نبندید...'
+    };
+
+    function kindInfo(type) {
+        return (window.bmArchiveKinds && window.bmArchiveKinds[type]) || {label: 'مطلب', plural: 'مطالب', icon: '♪'};
+    }
+
+    // پنجره‌ی انتظار را برای نوع ردیف در حال ارسال تنظیم می‌کند
+    function setLoader(type) {
+        $(".MTFloader strong").text('در حال ارسال ' + kindInfo(type).label);
+        $(".MTFloader span").text(LOADER_TEXTS[type] || LOADER_TEXTS.music);
+    }
+
+    // ردیف‌ها و سرگروه‌های نمای فعال (all = همه)
+    function visibleItems() {
+        return $(".music-item").not(".kind-hidden");
+    }
+
+    // تغییر تب: فقط ردیف‌های همان نوع دیده می‌شوند؛ آمار و دکمه‌ها بر اساس نمای فعال به‌روز می‌شوند
+    function setView(view) {
+        const kinds = window.bmArchiveKinds || {};
+        if (view !== 'all' && !kinds[view]) view = 'all';
+        window.bmArchiveView = view;
+        $(".kind-tab").each(function () {
+            $(this).toggleClass("is-active", $(this).attr("data-kind") === view).attr("aria-selected", $(this).attr("data-kind") === view ? "true" : "false");
+        });
+        $(".music-item, .kind-head").each(function () {
+            const kind = $(this).attr("data-kind");
+            $(this).toggleClass("kind-hidden", view !== 'all' && kind !== view);
+        });
+        $(".music-list").attr("data-view", view);
+        $("#sendAllPosts span").last().text(view === 'all' ? 'ارسال همه‌ی آثار' : 'ارسال همه‌ی ' + kinds[view].plural);
+        $(".list-view-label").text(view === 'all' ? 'همه‌ی آثار به تفکیک نوع' : kinds[view].plural);
+        if (window.history && window.history.replaceState) {
+            const base = window.location.pathname + window.location.search;
+            window.history.replaceState(null, '', view === 'all' ? base : base + '#' + view);
+        }
+        updateCount();
+    }
 
     function esc(text) {
         return $('<div>').text(text == null ? '' : String(text)).html();
@@ -142,7 +223,8 @@ window.bmArchive = (function ($) {
     function sendItem($item) {
         const $btn = $item.find(".send-post").first();
         const title = $item.find("h3").text().trim();
-        const type = $btn.attr("data-type") || window.bmArchiveType || "music";
+        const type = $btn.attr("data-type") || $item.attr("data-kind") || "music";
+        setLoader(type);
         const payload = {
             req: "LastTopics",
             type: type,
@@ -180,23 +262,43 @@ window.bmArchive = (function ($) {
         });
     }
 
+    // آمار نمای فعال + شمارنده‌ی هر تب (آماده‌ی ارسال) + سرگروه‌ها
     function updateCount() {
-        const $items = $(".music-item");
+        const $items = visibleItems();
         const pending = $items.filter(function () { return $(this).find(".send-post").length > 0; }).length;
         $(".remaining-count").text(pending);
         $(".published-count").text($items.filter(".published").length);
         $(".failed-count").text($items.filter(".failed").length);
         $(".dup-count").text($items.filter(".dup-title").length);
         $("#sendFailedPosts").prop("hidden", $items.filter(".failed").length === 0);
+        $(".kind-tab").each(function () {
+            const kind = $(this).attr("data-kind");
+            const $all = kind === 'all' ? $(".music-item") : $(".music-item[data-kind='" + kind + "']");
+            const ready = $all.filter(function () { return $(this).find(".send-post").length > 0; }).length;
+            $(this).find(".tab-ready").text(ready ? ready + ' آماده' : '').toggle(ready > 0);
+        });
+        $(".kind-head").each(function () {
+            const kind = $(this).attr("data-kind");
+            const $all = $(".music-item[data-kind='" + kind + "']");
+            const ready = $all.filter(function () { return $(this).find(".send-post").length > 0; }).length;
+            $(this).find(".kind-head-ready").text(ready ? ready + ' آماده‌ی ارسال' : ($all.length ? 'همه ثبت شده' : ''));
+        });
     }
 
-    return {esc: esc, showResult: showResult, applyResult: applyResult, sendItem: sendItem, updateCount: updateCount};
+    return {esc: esc, showResult: showResult, applyResult: applyResult, sendItem: sendItem, updateCount: updateCount, setView: setView, visibleItems: visibleItems, kindInfo: kindInfo};
 })(jQuery);
 
 $(function () {
     const $body = $("body");
     const $loader = $(".MTFloader");
     const bm = window.bmArchive;
+
+    // تب‌های نوع (همه / آهنگ‌ها / موزیک ویدیوها / آلبوم‌ها / پادکست‌ها / ریمیکس‌ها) — بدون بارگذاری دوباره
+    $(".kind-tabs").on("click", ".kind-tab", function () {
+        bm.setView($(this).attr("data-kind"));
+    });
+    const hashView = (window.location.hash || '').replace('#', '');
+    bm.setView(hashView && window.bmArchiveKinds && window.bmArchiveKinds[hashView] ? hashView : (window.bmArchiveView || 'all'));
 
     $(".movielinks").on("click", ".send-post", function (e) {
         e.preventDefault();
@@ -219,8 +321,6 @@ $(function () {
         });
     });
 
-    bm.updateCount();
-
     $(".clear-search").on("click", function () {
         $("input[name=artist]").val("").focus();
     });
@@ -240,9 +340,8 @@ $(function () {
         </a>
 
         <nav class="top-nav">
-            <?php foreach ($archive_types as $type_key => $type_info) : ?>
-            <a class="<?php echo $type_key === $archive_type ? 'active' : ''; ?>" href="?type=<?php echo esc_attr($type_key); ?><?php echo $archive_query !== '' ? '&amp;artist=' . rawurlencode($archive_query) : ''; ?>"><?php echo esc_html($type_info['plural']); ?></a>
-            <?php endforeach; ?>
+            <a class="active" href="./">آرشیو هنرمندان</a>
+            <a href="../full-archive/">فول آرشیو</a>
             <a href="../postsaz/" target="_blank" rel="noopener">پست‌ساز</a>
         </nav>
     </div>
@@ -252,13 +351,9 @@ $(function () {
 
     <section class="hero">
         <div class="hero-content">
-            <span class="eyebrow"><?php echo $archive_type === 'video' ? 'MUSIC VIDEO ARCHIVE' : ($archive_type === 'album' ? 'ALBUM ARCHIVE' : 'MUSIC ARCHIVE'); ?></span>
-            <h1>مدیریت آرشیو هنرمندان — <?php echo esc_html($archive_kind['plural']); ?></h1>
-            <p><?php echo $archive_type === 'music'
-                ? 'نام هنرمند را وارد کنید تا آهنگ‌های او از سایت مبدأ دریافت و با ربات برای ارسال آماده شوند.'
-                : ($archive_type === 'video'
-                    ? 'نام هنرمند را وارد کنید تا موزیک ویدیوهای او از سایت مبدأ دریافت شوند؛ هر ویدیو با کیفیت‌های 1080/720/480 با موتور پست‌ساز ثبت می‌شود.'
-                    : 'نام هنرمند را وارد کنید تا آلبوم‌های او از سایت مبدأ دریافت شوند؛ هر آلبوم با همه‌ی قطعه‌ها (320/128 + ZIP) با موتور پست‌ساز ثبت می‌شود.'); ?></p>
+            <span class="eyebrow">ARTIST ARCHIVE</span>
+            <h1>مدیریت آرشیو هنرمندان</h1>
+            <p>نام انگلیسی هنرمند را وارد کنید تا همه‌ی آثار او — آهنگ‌ها، موزیک ویدیوها، آلبوم‌ها، پادکست‌ها و ریمیکس‌ها — یک‌جا از سایت مبدأ دریافت و به تفکیک نوع برای ارسال آماده شوند. آهنگ‌ها با ربات و بقیه با موتور پست‌ساز (با عنوان و دسته‌ی نوع خودشان) ثبت می‌شوند.</p>
         </div>
         <div class="hero-decoration"><span>♪</span><span>♫</span><span>♬</span></div>
     </section>
@@ -273,14 +368,6 @@ $(function () {
         </div>
 
         <form method="get" action="" class="artist-search">
-            <div class="type-switch" role="radiogroup" aria-label="نوع مطلب">
-                <?php foreach ($archive_types as $type_key => $type_info) : ?>
-                <label class="type-option">
-                    <input type="radio" name="type" value="<?php echo esc_attr($type_key); ?>" <?php checked($archive_type, $type_key); ?>>
-                    <span><i><?php echo $type_info['icon']; ?></i> <?php echo esc_html($type_info['plural']); ?></span>
-                </label>
-                <?php endforeach; ?>
-            </div>
             <div class="input-wrap">
                 <input
                     name="artist"
@@ -293,7 +380,7 @@ $(function () {
                 <button type="button" class="clear-search" aria-label="پاک کردن">×</button>
             </div>
             <button class="search-submit" type="submit">
-                <span>جستجو و دریافت</span>
+                <span>دریافت همه‌ی آثار</span>
                 <i class="icon-search"></i>
             </button>
         </form>
@@ -329,23 +416,30 @@ $(function () {
             </div>
         </div>
     </section>
-    <?php if ($archive_query !== ''): ?>
+    <?php if ($archive_query !== '' && $archive_stats['total'] > 0): ?>
     <div class="info-card archive-summary">
         <span class="info-dot"></span>
         <div>
-            <strong><?php echo esc_html($archive_query); ?> — <?php echo (int) $archive_stats['total']; ?> <?php echo esc_html($archive_kind['label']); ?> در سایت مبدأ</strong>
+            <strong><?php echo esc_html($archive_query); ?> — <?php echo (int) $archive_stats['total']; ?> اثر در سایت مبدأ:
+                <?php
+                $parts = [];
+                foreach ($archive_groups as $type_key => $group) {
+                    $parts[] = (int) $group['stats']['total'] . ' ' . $archive_types[$type_key]['label'];
+                }
+                echo esc_html(implode(' · ', $parts));
+                ?></strong>
             <small>
                 <?php echo (int) $archive_stats['published']; ?> ثبت‌شده با همین لینک،
                 <?php echo (int) $archive_stats['legacy']; ?> ثبت‌شده‌ی قدیمی (فقط با عنوان تطبیق داده شد)،
                 <?php echo (int) $archive_stats['dup_title']; ?> هم‌نام با مورد دیگر،
                 <?php echo (int) $archive_stats['pending']; ?> جدید.
-                <?php if ($archive_type === 'music') : ?>
-                نتیجه‌ی هر ارسال از پاسخ واقعی ربات خوانده می‌شود (ثبت شد / تکراری / خطا).
-                <?php elseif ($archive_type === 'video') : ?>
-                هر موزیک ویدیو با موتور پست‌ساز ثبت می‌شود (عنوان «<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'video')); ?>»، دسته و متاهای ویدیو، کاور، انتقال کیفیت‌های 1080/720/480 به هاست دانلود)؛ هر ارسال ممکن است چند دقیقه طول بکشد.
-                <?php else : ?>
-                هر آلبوم با موتور پست‌ساز ثبت می‌شود (عنوان «<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'album')); ?>»، قطعه‌ها از صفحه‌ی آلبوم و لینک 320/128 هر قطعه از صفحه‌ی خودش، ZIP روی هاست دانلود)؛ هر ارسال ممکن است چند دقیقه طول بکشد.
-                <?php endif; ?>
+                آهنگ‌ها با ربات ثبت می‌شوند (نتیجه از پاسخ واقعی ربات)؛ موزیک ویدیو («<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'video')); ?>» — کیفیت‌های 1080/720/480)،
+                آلبوم («<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'album')); ?>» — همه‌ی قطعه‌ها + ZIP)، پادکست («<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'podcast')); ?>»)
+                و ریمیکس («<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'remix')); ?>» — دسته‌ی ریمیکس) با موتور پست‌ساز؛ هر ارسال ویدیو/آلبوم/پادکست ممکن است چند دقیقه طول بکشد.
+                پادکست و ریمیکسی که قبلاً با ربات به شکل «دانلود آهنگ …» ثبت شده باشد هم «ثبت شده» دیده می‌شود.
+                <?php foreach ($archive_groups as $type_key => $group) : if ($group['error'] !== '') : ?>
+                <span class="summary-warn">⚠ <?php echo esc_html($group['error']); ?></span>
+                <?php endif; endforeach; ?>
             </small>
         </div>
     </div>
@@ -373,9 +467,9 @@ $(function () {
             <div class="list-head-title">
                 <div>
                     <span class="panel-kicker">ARCHIVE</span>
-                    <h2>لیست مطالب <small style="font-size:.6em;font-weight:normal;opacity:.75">(قدیمی‌ترین → جدیدترین؛ «ارسال همه» به همین ترتیب)</small></h2>
+                    <h2>لیست آثار — <span class="list-view-label">همه‌ی آثار به تفکیک نوع</span> <small style="font-size:.6em;font-weight:normal;opacity:.75">(در هر نوع: قدیمی‌ترین → جدیدترین؛ «ارسال همه» به همین ترتیب)</small></h2>
                 </div>
-                <span class="count-badge"><b class="remaining-count">0</b> مطلب</span>
+                <span class="count-badge"><b class="remaining-count">0</b> آماده‌ی ارسال</span>
             </div>
             <div class="list-actions">
                 <button type="button" class="send-all-posts secondary" id="sendFailedPosts" hidden>
@@ -384,48 +478,73 @@ $(function () {
                 </button>
                 <button type="button" class="send-all-posts" id="sendAllPosts">
                     <span class="send-all-icon">⇧</span>
-                    <span>ارسال همه</span>
+                    <span>ارسال همه‌ی آثار</span>
                 </button>
             </div>
         </div>
-        <div class="music-list">
+        <?php if ($archive_stats['total'] > 0) : ?>
+        <div class="kind-tabs" role="tablist" aria-label="نوع اثر">
+            <button type="button" class="kind-tab is-active" role="tab" data-kind="all"><i>☰</i> همه <b><?php echo (int) $archive_stats['total']; ?></b><small class="tab-ready"></small></button>
+            <?php foreach ($archive_types as $type_key => $type_info) : $group = $archive_groups[$type_key]; ?>
+            <button type="button" class="kind-tab<?php echo $group['stats']['total'] === 0 ? ' is-empty' : ''; ?>" role="tab" data-kind="<?php echo esc_attr($type_key); ?>" title="<?php echo esc_attr($group['error'] !== '' ? $group['error'] : $type_info['plural']); ?>"><i><?php echo $type_info['icon']; ?></i> <?php echo esc_html($type_info['plural']); ?> <b><?php echo (int) $group['stats']['total']; ?></b><small class="tab-ready"></small></button>
+            <?php endforeach; ?>
+        </div>
+        <?php endif; ?>
+        <div class="music-list" data-view="<?php echo esc_attr($archive_view); ?>">
         <?php
-        $x = 0;
-        foreach ($archive_items as $item) {
-            $x++;
-            $safeTitle = esc_html($item['title']);
-            $index     = sprintf('%02d', $x);
-            $post_link = $item['post_id'] ? get_permalink($item['post_id']) : '';
-            $note      = esc_html($item['note']);
+        $shown = 0;
+        foreach ($archive_stats['total'] > 0 ? $archive_groups : [] as $type_key => $group) {
+            $type_info = $archive_types[$type_key];
+            $x         = 0;
 
-            if ($item['state'] === 'published' || $item['state'] === 'legacy') {
-                $label = $item['state'] === 'legacy' ? 'ثبت شده (قدیمی)' : 'ثبت شده';
-                echo '<article class="music-item published ' . esc_attr($item['state']) . ' Page_' . (int) $x . '" data-url="' . esc_attr($item['url']) . '">';
-                echo '<div class="item-index">' . $index . '</div>';
-                echo '<div class="item-main"><span class="item-status ok">' . $label . '</span><h3>' . $safeTitle . '</h3><small class="item-note">' . $note . '</small></div>';
-                echo '<div class="item-action done">' . ($post_link ? '<a href="' . esc_url($post_link) . '" target="_blank" rel="noopener">✓ منتشر شده ↗</a>' : '✓ منتشر شده') . '</div>';
-                echo '</article>';
+            // سرگروه نوع (در نمای «همه» جداکننده‌ی گروه‌هاست؛ در نمای یک نوع، عنوان همان نوع)
+            if ($group['stats']['total'] === 0) {
+                $empty_text = $group['error'] !== '' ? $group['error'] : 'این هنرمند در سایت مبدأ ' . $type_info['label'] . ' ندارد.';
+                echo '<div class="kind-head kind-empty" data-kind="' . esc_attr($type_key) . '"><span class="kind-head-icon">' . $type_info['icon'] . '</span><strong>' . esc_html($type_info['plural']) . '</strong><small>' . esc_html($empty_text) . '</small></div>';
                 continue;
             }
+            echo '<div class="kind-head" data-kind="' . esc_attr($type_key) . '"><span class="kind-head-icon">' . $type_info['icon'] . '</span><strong>' . esc_html($type_info['plural']) . '</strong>'
+                . '<small>' . (int) $group['stats']['total'] . ' مورد — ' . (int) ($group['stats']['published'] + $group['stats']['legacy']) . ' ثبت‌شده · <span class="kind-head-ready">' . (int) $group['stats']['ready'] . ' آماده‌ی ارسال</span></small>'
+                . '<a class="kind-head-link" href="' . esc_url($group['url']) . '" target="_blank" rel="noopener">صفحه‌ی مبدأ ↗</a></div>';
 
-            $is_dup  = ($item['state'] === 'dup_title');
-            $label   = $is_dup ? 'هم‌نام — با شماره ثبت می‌شود' : 'آماده ارسال';
-            $note_html = $note;
-            if ($is_dup && $post_link) {
-                $note_html .= ' <a href="' . esc_url($post_link) . '" target="_blank" rel="noopener">(پست موجود ↗)</a>';
+            foreach ($group['items'] as $item) {
+                $x++;
+                $shown++;
+                $safeTitle = esc_html($item['title']);
+                $index     = sprintf('%02d', $x);
+                $post_link = $item['post_id'] ? get_permalink($item['post_id']) : '';
+                $note      = esc_html($item['note']);
+                $kind_tag  = '<span class="item-kind">' . $type_info['icon'] . ' ' . esc_html($type_info['label']) . '</span>';
+
+                if ($item['state'] === 'published' || $item['state'] === 'legacy') {
+                    $label = $item['state'] === 'legacy' ? 'ثبت شده (قدیمی)' : 'ثبت شده';
+                    echo '<article class="music-item published ' . esc_attr($item['state']) . '" data-kind="' . esc_attr($type_key) . '" data-url="' . esc_attr($item['url']) . '">';
+                    echo '<div class="item-index">' . $index . '</div>';
+                    echo '<div class="item-main"><span class="item-status ok">' . $label . '</span>' . $kind_tag . '<h3>' . $safeTitle . '</h3><small class="item-note">' . $note . '</small></div>';
+                    echo '<div class="item-action done">' . ($post_link ? '<a href="' . esc_url($post_link) . '" target="_blank" rel="noopener">✓ منتشر شده ↗</a>' : '✓ منتشر شده') . '</div>';
+                    echo '</article>';
+                    continue;
+                }
+
+                $is_dup    = ($item['state'] === 'dup_title');
+                $label     = $is_dup ? 'هم‌نام — با شماره ثبت می‌شود' : 'آماده ارسال';
+                $note_html = $note;
+                if ($is_dup && $post_link) {
+                    $note_html .= ' <a href="' . esc_url($post_link) . '" target="_blank" rel="noopener">(پست موجود ↗)</a>';
+                }
+                echo '<article class="music-item' . ($is_dup ? ' dup-title' : '') . '" data-kind="' . esc_attr($type_key) . '" data-url="' . esc_attr($item['url']) . '">';
+                echo '<div class="item-index">' . $index . '</div>';
+                echo '<div class="item-main"><span class="item-status ' . ($is_dup ? 'dup' : 'ready') . '">' . $label . '</span>' . $kind_tag . '<h3>' . $safeTitle . '</h3><small class="item-note">' . $note_html . '</small></div>';
+                echo '<a class="item-action send-post" data-id="' . (int) $x . '" data-type="' . esc_attr($type_key) . '" links="' . esc_attr($item['url']) . '" artist="' . esc_attr($item['artist']) . '" song="' . esc_attr($item['song']) . '" artist_en="' . esc_attr($archive_artist_en) . '" same_title="' . ($is_dup ? '1' : '0') . '" href="#">ارسال پست <b>←</b></a>';
+                echo '</article>';
             }
-            echo '<article class="music-item' . ($is_dup ? ' dup-title' : '') . ' Page_' . (int) $x . '" data-url="' . esc_attr($item['url']) . '">';
-            echo '<div class="item-index">' . $index . '</div>';
-            echo '<div class="item-main"><span class="item-status ' . ($is_dup ? 'dup' : 'ready') . '">' . $label . '</span><h3>' . $safeTitle . '</h3><small class="item-note">' . $note_html . '</small></div>';
-            echo '<a class="item-action send-post" data-id="' . (int) $x . '" data-type="' . esc_attr($archive_type) . '" links="' . esc_attr($item['url']) . '" artist="' . esc_attr($item['artist']) . '" song="' . esc_attr($item['song']) . '" artist_en="' . esc_attr($archive_artist_en) . '" same_title="' . ($is_dup ? '1' : '0') . '" href="#">ارسال پست <b>←</b></a>';
-            echo '</article>';
         }
 
-        if ($x === 0) {
+        if ($shown === 0) {
             if ($archive_error !== '') {
-                echo '<div class="no-results"><span>!</span><strong>' . esc_html($archive_error) . '</strong><small>آدرس بررسی‌شده: ' . esc_html(isset($b2m_url) ? $b2m_url : '') . '</small></div>';
+                echo '<div class="no-results"><span>!</span><strong>' . esc_html($archive_error) . '</strong><small>آدرس بررسی‌شده: ' . esc_html($archive_listing) . '</small></div>';
             } else {
-                echo '<div class="no-results"><span>' . $archive_kind['icon'] . '</span><strong>مطلبی پیدا نشد</strong><small>ابتدا نام صحیح هنرمند را جستجو کنید؛ نوع مطلب (' . esc_html($archive_kind['plural']) . ') بالای کادر جستجو انتخاب شده است.</small></div>';
+                echo '<div class="no-results"><span>♪</span><strong>هنوز هنرمندی جستجو نشده است</strong><small>نام انگلیسی هنرمند (نامک صفحه‌ی او در سایت مبدأ، مثلاً Mohsen Chavoshi) را وارد کنید؛ همه‌ی آثارش به تفکیک آهنگ، موزیک ویدیو، آلبوم، پادکست و ریمیکس فهرست می‌شود.</small></div>';
             }
         }
         ?>
@@ -442,10 +561,8 @@ $(function () {
 <div class="MTFloader" aria-live="polite">
     <div class="loader-card">
         <div class="loader-ring"></div>
-        <strong>در حال ارسال <?php echo esc_html($archive_kind['label']); ?></strong>
-        <span><?php echo $archive_type === 'album'
-            ? 'صفحه‌ی آلبوم و صفحه‌ی هر قطعه خوانده می‌شود و فایل‌ها به هاست دانلود منتقل می‌شوند؛ ممکن است چند دقیقه طول بکشد — صفحه را نبندید...'
-            : ($archive_type === 'video' ? 'کیفیت‌های ویدیو به هاست دانلود منتقل می‌شوند؛ ممکن است چند دقیقه طول بکشد — صفحه را نبندید...' : 'لطفاً تا پایان عملیات صفحه را نبندید...'); ?></span>
+        <strong>در حال ارسال</strong>
+        <span>لطفاً تا پایان عملیات صفحه را نبندید...</span>
     </div>
 </div>
 
@@ -518,15 +635,15 @@ $(function () {
     let bulkRunning = false;
     let stopRequested = false;
 
-    // ردیف‌های قابل ارسال: دکمه‌ی ارسال دارند (جدید، هم‌نام، یا خطادار)
+    // ردیف‌های قابل ارسالِ نمای فعال (تب «همه» = همه‌ی نوع‌ها به ترتیب گروه‌ها): دکمه‌ی ارسال دارند (جدید، هم‌نام، یا خطادار)
     function getPendingItems(){
-        return $(".music-item").filter(function(){
+        return bm.visibleItems().filter(function(){
             return $(this).find(".send-post").length > 0;
         });
     }
 
     function getFailedItems(){
-        return $(".music-item.failed").filter(function(){
+        return bm.visibleItems().filter(".failed").filter(function(){
             return $(this).find(".send-post").length > 0;
         });
     }
@@ -554,7 +671,7 @@ $(function () {
         failedList.empty();
         failedBox.prop("hidden", true);
         setProgress(0, total);
-        statusEl.text("مطالب تک‌به‌تک و پشت‌سرهم، از قدیمی‌ترین به جدیدترین ارسال می‌شوند. نتیجه‌ی هر مطلب از پاسخ واقعی ربات خوانده می‌شود.");
+        statusEl.text("مطالب تک‌به‌تک و پشت‌سرهم، در هر نوع از قدیمی‌ترین به جدیدترین ارسال می‌شوند. نتیجه‌ی هر مطلب از پاسخ واقعی ربات/پست‌ساز خوانده می‌شود.");
         currentPost.html('<span class="bulk-current-dot"></span><span>آماده‌سازی ارسال...</span>');
     }
 
@@ -596,7 +713,9 @@ $(function () {
             alert(label === 'failed' ? "مطلب ناموفقی برای ارسال دوباره وجود ندارد." : "مطلب آماده ارسالی وجود ندارد.");
             return;
         }
-        if (!confirm("تعداد " + total + " مطلب به‌صورت تکی ارسال می‌شود. ادامه می‌دهید؟")) {
+        const view = window.bmArchiveView || 'all';
+        const what = view === 'all' ? 'اثر (همه‌ی نوع‌ها)' : bm.kindInfo(view).label;
+        if (!confirm("تعداد " + total + " " + what + " به‌صورت تکی و پشت‌سرهم ارسال می‌شود. ادامه می‌دهید؟")) {
             return;
         }
 
@@ -608,7 +727,7 @@ $(function () {
         for (let i = 0; i < items.length; i++) {
             const $item = $(items[i]);
             const title = $item.find("h3").text().trim();
-            const index = $item.find(".item-index").text().trim();
+            const index = bm.kindInfo($item.attr("data-kind")).label + ' ' + $item.find(".item-index").text().trim();
 
             currentPost.html('<span class="bulk-current-dot"></span><span>' + bm.esc(title || "در حال ارسال مطلب") + '</span>');
 
