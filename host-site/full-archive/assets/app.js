@@ -8,8 +8,8 @@
 (function ($) {
     "use strict";
 
-    const API = "core/api.php";
     const cfg = window.bmfaConfig || {};
+    const API = cfg.apiUrl || "core/api.php";
     const KINDS = $.extend({"": "تک‌آهنگ؟"}, cfg.kinds || {});
     const KIND_ICONS = {music: "♪", "": "♪", video: "▶", album: "▤", podcast: "◉", remix: "⟳", track: "▫", playlist: "≡"};
     // مهلت هر ارسال (مثل آرشیو هنرمندان): ویدیو/آلبوم/پادکست طولانی‌ترند
@@ -417,10 +417,11 @@
         $("#syncTitle").text("در حال خواندن نقشه‌ی سایت مبدأ");
         $("#syncCurrent").text("خواندن فهرست فایل‌های نقشه (sitemap.xml)...");
         $("#syncStop").prop("hidden", false).prop("disabled", false).text("توقف بعد از فایل جاری");
-        const plan = await api("plan", {force: force ? 1 : 0}, "POST", 90000);
+        const plan = await api("plan", {force: force ? 1 : 0}, "POST", 300000);
         if (plan.status !== "ok") {
-            $("#syncCurrent").text("خطا: " + plan.message);
+            $("#syncCurrent").text("خطا: " + plan.message + (plan.stray ? " — خروجی ناخواسته‌ی PHP: " + plan.stray : ""));
             $("#syncTitle").text("نقشه‌ی سایت خوانده نشد");
+            showSyncDetail(plan.detail || [], "error", "گزارش تلاش‌ها (هر آدرس با سه راه خوانده می‌شود: cURL، cURL با HTTP/1.1، HTTP وردپرس):", "برای بررسی کامل‌تر (نسخه‌ها، جدول‌ها، مقایسه با یک صفحه‌ی HTML مبدأ) دکمه‌ی «عیب‌یابی اتصال» را بزنید.");
             finishSyncUi();
             return;
         }
@@ -433,33 +434,70 @@
             finishSyncUi();
             return;
         }
-        let rows = 0, fresh = 0, errors = 0, stopped = false;
+        let rows = 0, fresh = 0, errors = 0, stopped = false, newArtists = 0;
+        $("#syncErrors").attr("class", "sync-errors");
         for (let i = 0; i < queue.length; i++) {
             const sm = queue[i];
             $("#syncCurrent").text((sm.group === "artist" ? "هنرمندان: " : "پست‌ها: ") + sm.name);
-            const res = await api("step", {url: sm.url, lastmod: sm.lastmod, group: sm.group}, "POST", 180000);
-            if (res.status === "ok") { rows += res.count; fresh += res.new; }
+            // فقط نام فایل فرستاده می‌شود (آدرس کامل را سرور از فهرست plan برمی‌دارد — بعضی فایروال‌های هاست پارامتر حاوی لینک را مسدود می‌کنند)
+            const res = await api("step", {name: sm.name, lastmod: sm.lastmod, group: sm.group}, "POST", 300000);
+            if (res.status === "ok") { rows += res.count; fresh += res.new; if (res.group === "artist") newArtists += res.new; }
             else {
                 errors++;
-                $("#syncErrors").prop("hidden", false).append("<li>" + esc(res.message) + "</li>");
+                $("#syncErrors").prop("hidden", false).append("<li>" + esc(sm.name + ": " + res.message) + (res.stray ? " <small>(" + esc(res.stray) + ")</small>" : "") + "</li>");
             }
             $("#syncDone").text(fa(i + 1)); $("#syncRows").text(fa(rows)); $("#syncNew").text(fa(fresh));
             $("#syncBar").css("width", Math.round((i + 1) / queue.length * 100) + "%");
             if (state.syncStop && i < queue.length - 1) { stopped = true; break; }
         }
         $("#syncCurrent").text("تطبیق هنرمندان و شمارش...");
-        const fin = await api("finish", {}, "POST", 180000);
+        // اگر هنرمند تازه اضافه شده، ردیف‌های قبلاً بی‌هنرمند هم دوباره تطبیق داده می‌شوند (all=1)
+        const fin = await api("finish", {all: newArtists > 0 || force ? 1 : 0}, "POST", 300000);
         if (fin.status === "ok") renderStats(fin.stats);
         $("#syncTitle").text(stopped ? "خواندن متوقف شد (ادامه با «به‌روزرسانی فهرست»)" : (errors ? "خواندن با چند خطا تمام شد" : "فهرست به‌روز شد"));
-        $("#syncCurrent").text(fa(rows) + " آدرس خوانده شد، " + fa(fresh) + " ردیف تازه" + (fin.status === "ok" ? "، " + fa(fin.matched) + " ردیف به هنرمند وصل شد" : "") + (errors ? "، " + fa(errors) + " فایل خطا داد" : "") + ".");
+        $("#syncCurrent").text(fa(rows) + " آدرس خوانده شد، " + fa(fresh) + " ردیف تازه" + (fin.status === "ok" && fin.matched > 0 ? "، " + fa(fin.matched) + " ردیف دیگر به هنرمند وصل شد" : "") + (fin.status === "ok" ? "، " + fa(fin.artists_with_items) + " هنرمند دارای اثر" : "، تطبیق هنرمندان انجام نشد: " + fin.message) + (errors ? "، " + fa(errors) + " فایل خطا داد" : "") + ".");
         finishSyncUi();
         loadList(1);
     }
     function finishSyncUi() {
         state.syncing = false;
-        $("#syncBtn, #rebuildBtn").prop("disabled", false);
+        $("#syncBtn, #rebuildBtn, #diagBtn").prop("disabled", false);
         $("#syncStop").prop("hidden", true);
         loadStats();
+    }
+    // فهرست جزئیات زیر کارت همگام‌سازی (گزارش تلاش‌ها / عیب‌یابی)؛ lines: رشته یا {label, text, state}
+    function showSyncDetail(lines, cls, intro, outro) {
+        const $box = $("#syncErrors").empty().attr("class", "sync-errors " + (cls || "")).prop("hidden", true);
+        if (!lines || !lines.length) return;
+        if (intro) $box.append('<li class="sync-detail-intro">' + esc(intro) + "</li>");
+        lines.forEach(function (line) {
+            if (typeof line === "string") { $box.append("<li>" + esc(line) + "</li>"); return; }
+            $box.append('<li class="st-' + esc(line.state || "info") + '"><b>' + esc(line.label || "") + ":</b> " + esc(line.text || "") + "</li>");
+        });
+        if (outro) $box.append('<li class="sync-detail-intro">' + esc(outro) + "</li>");
+        $box.prop("hidden", false);
+    }
+    // عیب‌یابی اتصال سرور به سایت مبدأ (core/api.php?action=diag) — نتیجه در همان کارت همگام‌سازی
+    async function runDiag() {
+        if (state.syncing) return;
+        state.syncing = true;
+        $("#syncBtn, #rebuildBtn, #diagBtn").prop("disabled", true);
+        $("#syncCard").prop("hidden", false);
+        $("#syncErrors").empty().prop("hidden", true);
+        $("#syncBar").css("width", "0%");
+        $("#syncStop").prop("hidden", true);
+        $("#syncTitle").text("عیب‌یابی اتصال به سایت مبدأ");
+        $("#syncCurrent").text("در حال بررسی (چند آدرس با چند راه خوانده می‌شود؛ ممکن است تا یک دقیقه طول بکشد)...");
+        const res = await api("diag", {}, "GET", 300000);
+        if (res.status !== "ok") {
+            $("#syncCurrent").text("عیب‌یابی انجام نشد: " + res.message + (res.stray ? " — " + res.stray : ""));
+        } else {
+            $("#syncBar").css("width", "100%");
+            $("#syncCurrent").text(res.ok ? "نقشه‌ی سایت مبدأ از این سرور خوانده می‌شود؛ حالا «به‌روزرسانی فهرست» را بزنید." : "نقشه‌ی سایت مبدأ از این سرور خوانده نمی‌شود — جزئیات:");
+            showSyncDetail(res.lines || [], res.ok ? "ok" : "error");
+        }
+        state.syncing = false;
+        $("#syncBtn, #rebuildBtn, #diagBtn").prop("disabled", false);
     }
 
     /* ---------- هنرمند: پیشنهاد و خواندن فهرست‌ها ---------- */
@@ -619,6 +657,7 @@
         // همگام‌سازی
         $("#syncBtn").on("click", function () { sync(false); });
         $("#rebuildBtn").on("click", function () { sync(true); });
+        $("#diagBtn").on("click", runDiag);
         $("#syncStop").on("click", function () {
             if (!state.syncing) return;
             state.syncStop = true;

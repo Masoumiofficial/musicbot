@@ -44,6 +44,8 @@ $bmfa_kinds   = bmfa_kinds();
 window.bmfaConfig = <?php echo wp_json_encode([
     'postsaz'  => $bmfa_postsaz,
     'ready'    => $bmfa_ready,
+    // آدرس مطلق API (نه نسبی) تا با/بی اسلش پایانی و پشت هر وب‌سرور درست باشد
+    'apiUrl'   => rtrim(str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '/full-archive/index.php'))), '/') . '/core/api.php',
     'indexUrl' => bmfa_index_url(),
     'kinds'    => $bmfa_kinds,
     'stats'    => $bmfa_stats,
@@ -80,6 +82,7 @@ window.bmfaConfig = <?php echo wp_json_encode([
             <div class="hero-actions">
                 <button type="button" class="hero-btn primary" id="syncBtn"><i>⟳</i> به‌روزرسانی فهرست</button>
                 <button type="button" class="hero-btn" id="rebuildBtn" title="همه‌ی فایل‌های نقشه دوباره خوانده می‌شوند (وضعیت ارسال‌ها حفظ می‌شود)"><i>⚙</i> خواندن کامل از نو</button>
+                <button type="button" class="hero-btn ghost" id="diagBtn" title="اگر نقشه خوانده نمی‌شود: بررسی اتصال سرور به سایت مبدأ با گزارش دقیق"><i>⌕</i> عیب‌یابی اتصال</button>
                 <span class="hero-note" id="syncNote"></span>
             </div>
         </div>
@@ -245,7 +248,7 @@ window.bmfaConfig = <?php echo wp_json_encode([
 </main>
 
 <footer class="app-footer">
-    <div>ساخته شده با <i class="icon-heart"></i> توسط <a href="https://wintheme.ir/" target="_blank" rel="noopener">وین‌تم</a></div>
+    <div>ساخته شده با <i class="icon-heart"></i> توسط اتحاد وردپرس <a href="https://etehadwp.com/" target="_blank" rel="noopener" dir="ltr">https://etehadwp.com/</a></div>
     <span>Full Archive Manager</span>
 </footer>
 

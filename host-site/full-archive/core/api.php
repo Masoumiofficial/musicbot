@@ -14,6 +14,7 @@
  *   probe    id                (POST) خواندن صفحه‌ی یک آیتم → نوع واقعی، نام فارسی، کاور (بدون ارسال)
  *   send     id,same_title     (POST) ارسال یک آیتم (تک‌آهنگ → ربات، بقیه → پست‌ساز)؛ نتیجه روی ردیف می‌نشیند
  *   reset    confirm=1         (POST) پاک کردن فهرست محلی
+ *   diag                       عیب‌یابی اتصال سرور به سایت مبدأ (نسخه‌ها، جدول‌ها، نتیجه‌ی خواندن نقشه با همه‌ی راه‌ها، یک صفحه‌ی HTML برای مقایسه)
  *
  * خروجی همیشه JSON با کد 200 (وضعیت در خود پاسخ: ok / error …)؛ همان ورود پنل ربات (HTTP Basic)
  */
@@ -90,8 +91,8 @@ if ($bm_has_postsaz) {
 require_once $bm_bot_dir . '/send.php';
 require_once __DIR__ . '/fullarchive.php';
 
-if (!bmfa_install()) {
-    bmfa_fail('db', 'جدول‌های فول آرشیو ساخته نشد (دسترسی CREATE TABLE کاربر دیتابیس را بررسی کنید).');
+if (!bmfa_install() && $action !== 'diag') {
+    bmfa_fail('db', 'جدول‌های فول آرشیو ساخته نشد (دسترسی CREATE TABLE کاربر دیتابیس را بررسی کنید).' . (!empty($wpdb->last_error) ? ' خطای دیتابیس: ' . $wpdb->last_error : ''));
 }
 
 /** فیلترهای فهرست از ورودی */
@@ -116,25 +117,35 @@ switch ($action) {
     case 'plan':
         $plan = bmfa_plan(bmfa_in('force', '0') === '1');
         if (!$plan['ok']) {
-            bmfa_fail('source', $plan['error']);
+            bmfa_fail('source', $plan['error'], ['detail' => isset($plan['detail']) ? $plan['detail'] : []]);
         }
         $queue = [];
         foreach ($plan['queue'] as $sm) {
-            $queue[] = ['url' => $sm['url'], 'lastmod' => $sm['lastmod'], 'group' => $sm['group'], 'name' => basename((string) parse_url($sm['url'], PHP_URL_PATH))];
+            // فقط «نام» فایل به مرورگر می‌رود و در step برمی‌گردد (آدرس کامل از فهرست ذخیره‌شده‌ی plan برداشته می‌شود)
+            $queue[] = ['name' => basename((string) parse_url($sm['url'], PHP_URL_PATH)), 'lastmod' => $sm['lastmod'], 'group' => $sm['group']];
         }
-        bmfa_json(['status' => 'ok', 'queue' => $queue, 'total' => $plan['total'], 'done' => $plan['done']]);
+        bmfa_json(['status' => 'ok', 'queue' => $queue, 'total' => $plan['total'], 'done' => $plan['done'], 'index_url' => $plan['index_url']]);
         // no break
 
     case 'step':
+        $name  = trim(bmfa_in('name', ''));
         $url   = trim(bmfa_in('url', ''));
-        $index = bmfa_index_url();
-        $host  = strtolower((string) parse_url($url, PHP_URL_HOST));
-        $ihost = strtolower((string) parse_url($index, PHP_URL_HOST));
-        if ($url === '' || !filter_var($url, FILTER_VALIDATE_URL) || $host === '' || $host !== $ihost) {
+        $group = bmfa_in('group', '');
+        $known = $name !== '' ? bmfa_resolve_sitemap($name) : null;
+        if ($known) {
+            $url   = $known['url'];
+            $group = $known['group']; // گروه از فهرست خودِ سرور (نه ورودی مرورگر)
+        } elseif ($name !== '') {
+            bmfa_fail('input', 'فایل «' . $name . '» در فهرست نقشه‌ی خوانده‌شده نیست؛ «به‌روزرسانی فهرست» را دوباره بزنید.');
+        }
+        $index  = bmfa_index_url();
+        $state  = bmfa_state();
+        $host   = strtolower((string) parse_url($url, PHP_URL_HOST));
+        $ihosts = array_filter([strtolower((string) parse_url($index, PHP_URL_HOST)), strtolower((string) parse_url((string) $state['index_effective'], PHP_URL_HOST))]);
+        if ($url === '' || !filter_var($url, FILTER_VALIDATE_URL) || $host === '' || !in_array($host, $ihosts, true)) {
             bmfa_fail('input', 'آدرس فایل نقشه معتبر نیست (باید روی همان دامنه‌ی نقشه‌ی سایت مبدأ باشد).');
         }
-        $group = bmfa_in('group', '');
-        $step  = bmfa_step($url, trim(bmfa_in('lastmod', '')), in_array($group, ['post', 'artist'], true) ? $group : '');
+        $step = bmfa_step($url, trim(bmfa_in('lastmod', '')), in_array($group, ['post', 'artist'], true) ? $group : '');
         if (!$step['ok']) {
             bmfa_fail('source', basename((string) parse_url($url, PHP_URL_PATH)) . ': ' . $step['error'], ['count' => 0, 'new' => 0]);
         }
@@ -245,6 +256,11 @@ switch ($action) {
         bmfa_reset();
         bmfa_install();
         bmfa_json(['status' => 'ok', 'stats' => bmfa_stats()]);
+        // no break
+
+    case 'diag':
+        $diag = bmfa_diag();
+        bmfa_json(['status' => 'ok', 'ok' => $diag['ok'], 'lines' => $diag['lines']]);
         // no break
 
     default:
