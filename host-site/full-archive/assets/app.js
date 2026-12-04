@@ -9,7 +9,10 @@
     "use strict";
 
     const cfg = window.bmfaConfig || {};
-    const API = cfg.apiUrl || "core/api.php";
+    // API اصلی: خودِ index.php (?bmfa=…) که درخواست را به core/api.php می‌سپارد؛ core/api.php مستقیم فقط پشتیبان است
+    // (روی بعضی هاست‌ها درخواست مستقیم به core/api.php با پارامتر «action» خالی به PHP می‌رسید)
+    const API = cfg.pageUrl || "index.php";
+    const API_FALLBACK = cfg.apiUrl || "core/api.php";
     const KINDS = $.extend({"": "تک‌آهنگ؟"}, cfg.kinds || {});
     const KIND_ICONS = {music: "♪", "": "♪", video: "▶", album: "▤", podcast: "◉", remix: "⟳", track: "▫", playlist: "≡"};
     // مهلت هر ارسال (مثل آرشیو هنرمندان): ویدیو/آلبوم/پادکست طولانی‌ترند
@@ -62,19 +65,40 @@
         const jd = 1 + (days < 186 ? days % 31 : (days - 186) % 30);
         return fa(jy) + "/" + fa(("0" + jm).slice(-2)) + "/" + fa(("0" + jd).slice(-2));
     }
-    function api(action, data, method, timeout, url) {
-        data = url ? (data || {}) : $.extend({action: action}, data || {});
+    /*
+     * همه‌ی درخواست‌ها POST با بدنه‌ی JSON هستند (نه فرم): نام عملیات در پارامتر bmfa آدرس، در بدنه و در هدر X-BMFA-Action —
+     * سه راه، تا فایروال/بازنویسی هاست نتواند آن را خالی کند. اگر index.php پاسخ JSON نداد (مثلاً 404 یا صفحه‌ی HTML)، یک بار با core/api.php تکرار می‌شود.
+     * method فقط برای سازگاری نگه داشته شده (سرور برای خواندنی‌ها GET را هم می‌پذیرد).
+     */
+    function api(action, data, method, timeout, endpoint) {
+        const payload = $.extend({bmfa: action}, data || {});
+        const base = endpoint || API;
         return new Promise(function (resolve) {
-            $.ajax({type: method || "GET", url: url || API, data: data, dataType: "json", timeout: timeout || 60000})
+            $.ajax({
+                type: "POST",
+                url: base + (base.indexOf("?") >= 0 ? "&" : "?") + "bmfa=" + encodeURIComponent(action),
+                data: JSON.stringify(payload),
+                contentType: "application/json; charset=utf-8",
+                processData: false,
+                headers: {"X-BMFA-Action": action},
+                dataType: "json",
+                timeout: timeout || 60000
+            })
                 .done(function (res) {
                     if (!res || typeof res !== "object" || !res.status) res = {status: "error", reason: "unknown", message: "پاسخ نامعتبر از سرور"};
                     resolve(res);
                 })
                 .fail(function (xhr, textStatus) {
+                    const code = xhr && xhr.status ? xhr.status : 0;
+                    if (!endpoint && textStatus !== "timeout" && (textStatus === "parsererror" || code === 404 || code === 405 || code === 403)) {
+                        // index.php به عنوان API جواب نداد → همان درخواست مستقیم به core/api.php
+                        api(action, data, method, timeout, API_FALLBACK).then(resolve);
+                        return;
+                    }
                     let message;
                     if (textStatus === "timeout") message = "زمان انتظار تمام شد؛ ممکن است عملیات روی سرور هنوز ادامه داشته باشد.";
                     else if (textStatus === "parsererror") message = "پاسخ سرور JSON نبود (خطای PHP یا صفحه‌ی ورود): " + String(xhr.responseText || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
-                    else message = "ارتباط با سرور برقرار نشد" + (xhr && xhr.status ? " (HTTP " + xhr.status + ")" : "") + ".";
+                    else message = "ارتباط با سرور برقرار نشد" + (code ? " (HTTP " + code + ")" : "") + ".";
                     resolve({status: "error", reason: textStatus || "network", message: message});
                 });
         });
@@ -448,7 +472,7 @@
             // فایل‌های core قدیمی‌اند: شروع نکردن بهتر از خطاهای گنگ است
             $("#syncTitle").text("به‌روزرسانی انجام نشد");
             $("#syncCurrent").text("فایل‌های پوشه‌ی core روی هاست با این صفحه هم‌نسخه نیستند.");
-            showSyncDetail([{label: "توجه", text: state.coreStale, state: "error"}, {label: "بررسی", text: "بعد از آپلود، آدرس core/api.php?action=stats را در مرورگر باز کنید؛ باید در پاسخ «\"version\":" + cfg.version + "» دیده شود.", state: "info"}], "error");
+            showSyncDetail([{label: "توجه", text: state.coreStale, state: "error"}, {label: "بررسی", text: "بعد از آپلود، آدرس full-archive/index.php?bmfa=stats را در مرورگر باز کنید؛ باید در پاسخ «\"version\":" + cfg.version + "» دیده شود.", state: "info"}], "error");
             finishSyncUi();
             return;
         }
@@ -529,22 +553,15 @@
         $("#syncStop").prop("hidden", true);
         $("#syncTitle").text("عیب‌یابی اتصال به سایت مبدأ");
         $("#syncCurrent").text("در حال بررسی (چند آدرس با چند راه خوانده می‌شود؛ ممکن است تا یک دقیقه طول بکشد)...");
-        let res = await api("diag", {}, "GET", 300000);
-        let note = "";
-        if (res.status !== "ok") {
-            // core/api.php قدیمی است یا جواب درستی نمی‌دهد → همان عیب‌یابی از خودِ index.php (?bmfa=diag)
-            note = "core/api.php جواب درست نداد (" + res.message + ")؛ عیب‌یابی از طریق index.php انجام شد.";
-            res = await api("diag", {bmfa: "diag"}, "GET", 300000, cfg.pageUrl || "index.php");
-        }
+        const res = await api("diag", {}, "POST", 300000);
         if (res.status !== "ok") {
             $("#syncCurrent").text("عیب‌یابی انجام نشد: " + res.message + (res.stray ? " — " + res.stray : ""));
-            showSyncDetail([{label: "توجه", text: state.coreStale || note, state: "error"}], "error");
+            if (state.coreStale) showSyncDetail([{label: "توجه", text: state.coreStale, state: "error"}], "error");
         } else {
             $("#syncBar").css("width", "100%");
             $("#syncCurrent").text(res.ok ? "نقشه‌ی سایت مبدأ از این سرور خوانده می‌شود؛ حالا «به‌روزرسانی فهرست» را بزنید." : "نقشه‌ی سایت مبدأ از این سرور خوانده نمی‌شود — جزئیات:");
             const lines = (res.lines || []).slice();
             if (state.coreStale) lines.unshift({label: "توجه", text: state.coreStale, state: "error"});
-            else if (note) lines.unshift({label: "توجه", text: note, state: "error"});
             showSyncDetail(lines, res.ok && !state.coreStale ? "ok" : "error");
         }
         state.syncing = false;

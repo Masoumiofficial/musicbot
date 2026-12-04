@@ -2,7 +2,12 @@
 /**
  * فول آرشیو — واسط JSON (همه‌ی کارها از صفحه‌ی index.php با جاوااسکریپت صدا زده می‌شوند)
  *
- * action (GET یا POST):
+ * نام عملیات در پارامتر «bmfa» می‌آید (?bmfa=stats) — نه «action»: روی بعضی هاست‌ها پارامتری به نام action خالی به PHP می‌رسد
+ * (فایروال/قانون بازنویسی هاست). پارامترها از سه جا خوانده می‌شوند: بدنه‌ی JSON درخواست (روش صفحه: POST با Content-Type: application/json)،
+ * بعد $_POST / $_GET، بعد خودِ رشته‌ی پرس‌وجو؛ نام عملیات از هدر X-BMFA-Action هم پذیرفته می‌شود. «action» هنوز به عنوان نام قدیمی قبول است.
+ * index.php هم هر درخواستی که bmfa داشته باشد را به همین فایل می‌سپارد (full-archive/index.php?bmfa=stats) — صفحه از همین مسیر استفاده می‌کند.
+ *
+ * عملیات (GET یا POST):
  *   stats                      آمار فهرست محلی + وضعیت نقشه‌ها
  *   plan     [force=1]         (POST) فهرست فایل‌های نقشه‌ی سایت مبدأ که باید خوانده شوند (فقط تازه/تغییرکرده؛ force = همه)
  *   step     url,lastmod,group (POST) خواندن یک فایل نقشه و ثبت ردیف‌هایش
@@ -20,7 +25,7 @@
  */
 
 // شماره‌ی نسخه‌ی این فایل (index.php آن را از متن فایل می‌خواند؛ باید با bmfa_version() در fullarchive.php یکی باشد)
-define('BMFA_API_VERSION', 2);
+define('BMFA_API_VERSION', 3);
 
 $bm_root    = dirname(__DIR__, 2);
 $bm_docroot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
@@ -55,23 +60,53 @@ function bmfa_fail($reason, $message, array $extra = []) {
     bmfa_json(array_merge(['status' => 'error', 'reason' => $reason, 'message' => $message], $extra));
 }
 
+/** بدنه‌ی JSON درخواست (روش صفحه) — [] اگر JSON نبود */
+function bmfa_body() {
+    static $body = null;
+    if ($body === null) {
+        $body = [];
+        $type = (string) ($_SERVER['CONTENT_TYPE'] ?? ($_SERVER['HTTP_CONTENT_TYPE'] ?? ''));
+        if (stripos($type, 'application/json') !== false) {
+            $decoded = json_decode((string) @file_get_contents('php://input'), true);
+            if (is_array($decoded)) {
+                $body = $decoded;
+            }
+        }
+    }
+    return $body;
+}
+
+/** یک مقدار اسکالر → رشته (bool هم '1'/'' می‌شود) */
+function bmfa_scalar($value, $default) {
+    if (is_array($value) || is_object($value) || $value === null) {
+        return $default;
+    }
+    return is_bool($value) ? ($value ? '1' : '') : (string) $value;
+}
+
 function bmfa_in($key, $default = '') {
     static $raw = null;
+    $body = bmfa_body();
+    if (array_key_exists($key, $body)) {
+        return bmfa_scalar($body[$key], $default);
+    }
     if (isset($_POST[$key])) {
-        return is_array($_POST[$key]) ? $default : (string) $_POST[$key];
+        return bmfa_scalar($_POST[$key], $default);
     }
     if (isset($_GET[$key])) {
-        return is_array($_GET[$key]) ? $default : (string) $_GET[$key];
+        return bmfa_scalar($_GET[$key], $default);
     }
-    // پشتیبان: اگر هاست/افزونه‌ای $_GET یا $_POST را خالی کرده باشد، خودِ رشته‌ی پرس‌وجو و بدنه‌ی درخواست خوانده می‌شود
+    // پشتیبان: اگر هاست/افزونه‌ای $_GET یا $_POST را خالی کرده باشد، خودِ رشته‌ی پرس‌وجو و بدنه‌ی فرم خوانده می‌شود
     if ($raw === null) {
         $raw = [];
         parse_str((string) ($_SERVER['QUERY_STRING'] ?? ''), $raw);
-        $body = (string) @file_get_contents('php://input');
-        if ($body !== '' && strpos((string) ($_SERVER['CONTENT_TYPE'] ?? 'application/x-www-form-urlencoded'), 'application/x-www-form-urlencoded') !== false) {
-            $from_body = [];
-            parse_str($body, $from_body);
-            $raw = $from_body + $raw;
+        if (empty($body)) {
+            $form = (string) @file_get_contents('php://input');
+            if ($form !== '' && strpos((string) ($_SERVER['CONTENT_TYPE'] ?? 'application/x-www-form-urlencoded'), 'application/x-www-form-urlencoded') !== false) {
+                $from_form = [];
+                parse_str($form, $from_form);
+                $raw = $from_form + $raw;
+            }
         }
     }
     if (isset($raw[$key]) && !is_array($raw[$key])) {
@@ -80,7 +115,19 @@ function bmfa_in($key, $default = '') {
     return $default;
 }
 
-$action  = strtolower(trim(bmfa_in('action', 'stats')));
+/** نام عملیات: bmfa (بدنه‌ی JSON / POST / GET) → action (نام قدیمی) → هدر X-BMFA-Action → پیش‌فرض stats */
+function bmfa_action() {
+    foreach (['bmfa', 'action'] as $key) {
+        $value = strtolower(trim(bmfa_in($key, '')));
+        if ($value !== '') {
+            return $value;
+        }
+    }
+    $header = strtolower(trim((string) ($_SERVER['HTTP_X_BMFA_ACTION'] ?? '')));
+    return $header !== '' ? $header : 'stats';
+}
+
+$action  = preg_replace('/[^a-z_]/', '', bmfa_action());
 $is_post = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
 $writes  = ['plan', 'step', 'finish', 'enrich', 'probe', 'send', 'reset'];
 if (in_array($action, $writes, true) && !$is_post) {
@@ -282,5 +329,5 @@ switch ($action) {
         // no break
 
     default:
-        bmfa_fail('input', 'action ناشناخته: «' . $action . '» — اگر این دکمه در صفحه هست ولی سرور آن را نمی‌شناسد، فایل full-archive/core/api.php روی هاست قدیمی است؛ نسخه‌ی جدید را در پوشه‌ی core آپلود کنید.');
+        bmfa_fail('input', 'عملیات ناشناخته: «' . $action . '» — اگر این دکمه در صفحه هست ولی سرور آن را نمی‌شناسد، فایل full-archive/core/api.php روی هاست قدیمی است؛ نسخه‌ی جدید را در پوشه‌ی core آپلود کنید.');
 }
