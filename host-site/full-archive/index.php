@@ -7,6 +7,25 @@
  * همه‌ی کارها (ساخت/به‌روزرسانی فهرست، فیلتر، جست‌وجو، ارسال) با جاوااسکریپت و از طریق core/api.php انجام می‌شود.
  */
 
+/*
+ * درخواست‌های API از همین آدرس یک‌راست به core/api.php سپرده می‌شوند: index.php?bmfa=stats، کلید بی‌مقدار (index.php?bmfa_stats یا index.php?stats)،
+ * index.php/stats، POST با بدنه‌ی JSON یا هدر X-BMFA-Action. صفحه از همین مسیر استفاده می‌کند: روی بعضی هاست‌ها درخواست مستقیم به
+ * core/api.php با پارامتر «action» خالی به PHP می‌رسید؛ چند راه هم‌زمان فرستاده می‌شود تا یکی حتماً برسد (core/api.php خودش انتخاب می‌کند).
+ */
+$bmfa_qs = (string) ($_SERVER['QUERY_STRING'] ?? '');
+if (strpos((string) ($_SERVER['REQUEST_URI'] ?? ''), '?') !== false) {
+    $bmfa_qs .= '&' . substr((string) $_SERVER['REQUEST_URI'], strpos((string) $_SERVER['REQUEST_URI'], '?') + 1);
+}
+if (isset($_GET['bmfa']) || isset($_POST['bmfa']) || strpos($bmfa_qs, 'bmfa') !== false
+    || isset($_GET['stats']) || isset($_GET['diag']) || isset($_GET['env'])
+    || !empty($_SERVER['HTTP_X_BMFA_ACTION']) || !empty($_SERVER['REDIRECT_HTTP_X_BMFA_ACTION'])
+    || trim((string) ($_SERVER['PATH_INFO'] ?? ''), '/') !== ''
+    || stripos((string) ($_SERVER['CONTENT_TYPE'] ?? ($_SERVER['HTTP_CONTENT_TYPE'] ?? '')), 'application/json') !== false) {
+    define('BMFA_VIA_INDEX', true);
+    require __DIR__ . '/core/api.php';
+    exit;
+}
+
 $bm_root    = __DIR__ . '/..';
 $bm_docroot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
 $bm_bot_dir = is_file(dirname(__DIR__) . '/bot/auth.php') ? dirname(__DIR__) . '/bot' : $bm_docroot . '/bot';
@@ -26,6 +45,26 @@ if (!is_file($bm_wp_load)) {
 require_once $bm_wp_load;
 require_once __DIR__ . '/core/fullarchive.php';
 
+/* ---- هم‌نسخه بودن فایل‌های پوشه‌ی core (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شده باشند) ---- */
+$bmfa_expect     = 5; // باید با bmfa_version() در core/fullarchive.php و BMFA_API_VERSION در core/api.php یکی باشد
+$bmfa_lib_ver    = function_exists('bmfa_version') ? (int) bmfa_version() : 1;
+$bmfa_api_file   = __DIR__ . '/core/api.php';
+$bmfa_api_src    = is_file($bmfa_api_file) ? (string) @file_get_contents($bmfa_api_file) : '';
+if (!is_file($bmfa_api_file)) {
+    $bmfa_api_ver = 0; // فایل اصلاً نیست
+} elseif ($bmfa_api_src === '') {
+    $bmfa_api_ver = $bmfa_expect; // خواندنی نبود (دسترسی)؛ حدس نمی‌زنیم — جاوااسکریپت از پاسخ خودِ api.php می‌فهمد
+} else {
+    $bmfa_api_ver = preg_match('/BMFA_API_VERSION\'\s*,\s*(\d+)/', $bmfa_api_src, $bmfa_m) ? (int) $bmfa_m[1] : 1;
+}
+$bmfa_core_stale = [];
+if ($bmfa_lib_ver < $bmfa_expect) {
+    $bmfa_core_stale[] = 'core/fullarchive.php (نسخه ' . $bmfa_lib_ver . ')';
+}
+if ($bmfa_api_ver < $bmfa_expect) {
+    $bmfa_core_stale[] = $bmfa_api_ver === 0 ? 'core/api.php (پیدا نشد!)' : 'core/api.php (نسخه ' . $bmfa_api_ver . ')';
+}
+
 $bmfa_postsaz = is_file(dirname(__DIR__) . '/postsaz/engine.php') && is_file(dirname(__DIR__) . '/postsaz/config.php') && is_file($bm_bot_dir . '/media.php');
 $bmfa_ready   = bmfa_install();
 $bmfa_stats   = $bmfa_ready ? bmfa_stats() : null;
@@ -44,6 +83,11 @@ $bmfa_kinds   = bmfa_kinds();
 window.bmfaConfig = <?php echo wp_json_encode([
     'postsaz'  => $bmfa_postsaz,
     'ready'    => $bmfa_ready,
+    // آدرس مطلق (نه نسبی) تا با/بی اسلش پایانی و پشت هر وب‌سرور درست باشد؛ API اصلی همین index.php است (?bmfa=…) و core/api.php پشتیبان
+    'apiUrl'   => rtrim(str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '/full-archive/index.php'))), '/') . '/core/api.php',
+    'pageUrl'  => str_replace('\\', '/', (string) ($_SERVER['SCRIPT_NAME'] ?? '/full-archive/index.php')),
+    'version'  => $bmfa_expect,
+    'coreStale' => $bmfa_core_stale,
     'indexUrl' => bmfa_index_url(),
     'kinds'    => $bmfa_kinds,
     'stats'    => $bmfa_stats,
@@ -75,17 +119,27 @@ window.bmfaConfig = <?php echo wp_json_encode([
         <div class="hero-content">
             <span class="eyebrow">FULL ARCHIVE</span>
             <h1>فول آرشیو — همه‌ی آثار سایت مبدأ</h1>
-            <p>فهرست کامل پست‌های سایت مبدأ (تک‌آهنگ، موزیک ویدیو، آلبوم، پادکست، ریمیکس) از نقشه‌ی سایت آن خوانده و این‌جا نگه داشته می‌شود؛
-               هر پست را می‌توانید تکی یا دسته‌ای به سایت خودتان بفرستید. تک‌آهنگ‌ها با ربات و بقیه با موتور پست‌ساز ثبت می‌شوند.</p>
+            <p>فهرست کامل پست‌های سایت مبدأ (تک‌آهنگ، موزیک ویدیو، آلبوم، پادکست، ریمیکس، مداحی/نوحه) از نقشه‌ی سایت آن خوانده و این‌جا نگه داشته می‌شود؛
+               هر پست را می‌توانید تکی یا دسته‌ای به سایت خودتان بفرستید. تک‌آهنگ‌ها با ربات و مداحی، ویدیو، آلبوم، پادکست و ریمیکس با موتور پست‌ساز ثبت می‌شوند.</p>
             <div class="hero-actions">
                 <button type="button" class="hero-btn primary" id="syncBtn"><i>⟳</i> به‌روزرسانی فهرست</button>
                 <button type="button" class="hero-btn" id="rebuildBtn" title="همه‌ی فایل‌های نقشه دوباره خوانده می‌شوند (وضعیت ارسال‌ها حفظ می‌شود)"><i>⚙</i> خواندن کامل از نو</button>
+                <button type="button" class="hero-btn ghost" id="diagBtn" title="اگر نقشه خوانده نمی‌شود: بررسی اتصال سرور به سایت مبدأ با گزارش دقیق"><i>⌕</i> عیب‌یابی اتصال</button>
                 <span class="hero-note" id="syncNote"></span>
             </div>
         </div>
         <div class="hero-decoration"><span>▦</span><span>♫</span><span>▶</span></div>
     </section>
 
+    <?php if (!empty($bmfa_core_stale)) : ?>
+    <div class="info-card danger-card">
+        <span class="info-dot red"></span>
+        <div>
+            <strong>فایل‌های پوشه‌ی core روی هاست قدیمی‌اند: <?php echo esc_html(implode(' و ', $bmfa_core_stale)); ?> — نسخه‌ی لازم: <?php echo (int) $bmfa_expect; ?></strong>
+            <small>این صفحه (index.php و assets) جدید است ولی فایل‌های داخل پوشه‌ی <b>full-archive/core/</b> جایگزین نشده‌اند؛ تا وقتی هر دو فایل <b>core/api.php</b> و <b>core/fullarchive.php</b> با نسخه‌ی جدید عوض نشوند، «به‌روزرسانی فهرست» و «عیب‌یابی اتصال» درست کار نمی‌کنند. فایل‌ها را دقیقاً داخل پوشه‌ی core (نه کنار index.php) آپلود کنید و صفحه را با Ctrl+F5 باز کنید.</small>
+        </div>
+    </div>
+    <?php endif; ?>
     <?php if (!$bmfa_ready) : ?>
     <div class="info-card danger-card">
         <span class="info-dot red"></span>
@@ -159,6 +213,7 @@ window.bmfaConfig = <?php echo wp_json_encode([
                 <option value="album">آلبوم</option>
                 <option value="podcast">پادکست</option>
                 <option value="remix">ریمیکس</option>
+                <option value="madahi">مداحی / نوحه</option>
                 <option value="other">قطعه‌ی آلبوم / پلی‌لیست</option>
             </select>
             <select id="fStatus" class="select">
@@ -245,7 +300,7 @@ window.bmfaConfig = <?php echo wp_json_encode([
 </main>
 
 <footer class="app-footer">
-    <div>ساخته شده با <i class="icon-heart"></i> توسط <a href="https://wintheme.ir/" target="_blank" rel="noopener">وین‌تم</a></div>
+    <div>ساخته شده با <i class="icon-heart"></i> توسط اتحاد وردپرس <a href="https://etehadwp.com/" target="_blank" rel="noopener" dir="ltr">https://etehadwp.com/</a></div>
     <span>Full Archive Manager</span>
 </footer>
 

@@ -28,11 +28,15 @@ function bm_source_user_agent() {
  * GET با cURL؛ خروجی: ['body', 'code', 'error', 'url' (آدرس نهایی بعد از ریدایرکت)]
  * هر آدرس در یک اجرا فقط یک بار از شبکه خوانده می‌شود (پاسخ‌های موفق چند آدرس آخر در حافظه می‌مانند): auto.php نوع صفحه را
  * قبل از ثبت می‌پرسد و بعد script.php / bot/media.php همان صفحه را دوباره می‌خوانند — بدون این حافظه دو بار دانلود می‌شد.
+ *
+ * $opts (اختیاری): 'accept' => هدر Accept دلخواه (مثلاً برای XML)، 'http1' => true (اجبار HTTP/1.1 — بعضی سرورها با HTTP/2 و
+ *                  cURL قدیمی خطای PROTOCOL_ERROR می‌دهند)، 'memo' => false (بدون حافظه‌ی پاسخ؛ برای تلاش دوباره)
  */
-function bm_source_http_get($url, $timeout = 40) {
+function bm_source_http_get($url, $timeout = 40, array $opts = []) {
     static $memo = [];
-    $url = (string) $url;
-    if (isset($memo[$url])) {
+    $url      = (string) $url;
+    $use_memo = !array_key_exists('memo', $opts) || !empty($opts['memo']);
+    if ($use_memo && isset($memo[$url])) {
         return $memo[$url];
     }
     $out = ['body' => '', 'code' => 0, 'error' => '', 'url' => $url];
@@ -40,6 +44,7 @@ function bm_source_http_get($url, $timeout = 40) {
         $out['error'] = 'cURL روی سرور فعال نیست';
         return $out;
     }
+    $accept = !empty($opts['accept']) && is_string($opts['accept']) ? $opts['accept'] : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
     $ch = curl_init((string) $url);
     curl_setopt_array($ch, [
         CURLOPT_RETURNTRANSFER => true,
@@ -52,10 +57,13 @@ function bm_source_http_get($url, $timeout = 40) {
         CURLOPT_ENCODING       => '',
         CURLOPT_USERAGENT      => bm_source_user_agent(),
         CURLOPT_HTTPHEADER     => [
-            'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept: ' . $accept,
             'Accept-Language: fa-IR,fa;q=0.9,en;q=0.7',
         ],
     ]);
+    if (!empty($opts['http1']) && defined('CURL_HTTP_VERSION_1_1')) {
+        curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+    }
     $body  = curl_exec($ch);
     $errno = curl_errno($ch);
     $out['error'] = $errno ? (string) curl_error($ch) : '';
@@ -68,7 +76,7 @@ function bm_source_http_get($url, $timeout = 40) {
         curl_close($ch); // از PHP 8 بی‌اثر و در 8.5 منسوخ است
     }
     $out['body'] = is_string($body) ? $body : '';
-    if ($out['body'] !== '' && $out['error'] === '' && $out['code'] < 400) {
+    if ($use_memo && $out['body'] !== '' && $out['error'] === '' && $out['code'] < 400) {
         if (count($memo) >= 6) {
             array_shift($memo); // صفحه‌های قطعه‌های یک آلبوم زیادند؛ فقط چند تای آخر نگه داشته می‌شود
         }
@@ -1324,18 +1332,27 @@ function bm_source_kind_label($kind) {
         'music'    => 'تک‌آهنگ',
         'podcast'  => 'پادکست',
         'remix'    => 'ریمیکس',
+        'madahi'   => 'مداحی / نوحه',
         'track'    => 'قطعه‌ی داخل آلبوم',
     ];
     return isset($labels[$kind]) ? $labels[$kind] : '';
 }
 
 /**
- * زیرنوع صفحه‌ی تک‌آهنگ از ژانر صفحه: پادکست (ژانر «پادکست» / نامک genre/podcast) یا ریمیکس (ژانر «ریمیکس») — وگرنه ''
- * (سایت مبدأ پادکست و ریمیکس را هم «آهنگ» نشان می‌دهد؛ فقط ژانر و فهرست‌های /category/podcasts و /category/remix فرق دارند)
+ * زیرنوع صفحه‌ی music از ژانر: /genre/religious و برچسب‌های مذهبی/اسلامی/نوحه/مداحی → madahi؛ پادکست → podcast، ریمیکس → remix؛ وگرنه ''
+ * سایت مبدأ این صفحه‌ها را از نظر نوع پایه «آهنگ» می‌بیند؛ genre_slug مسیر ثبت دسته‌بندی‌شده را تعیین می‌کند.
  */
 function bm_source_subkind(array $result) {
+    $page_kind = isset($result['kind']) ? (string) $result['kind'] : '';
+    if ($page_kind !== '' && $page_kind !== 'music') {
+        return '';
+    }
     $slug  = strtolower(isset($result['genre_slug']) ? (string) $result['genre_slug'] : '');
     $style = isset($result['style']) ? (string) $result['style'] : '';
+    if (in_array($slug, ['religious', 'islamic', 'madahi', 'nohe', 'noheh', 'noha'], true)
+        || preg_match('/مذهبی|اسلامی|نوحه|مداحی|religious|islamic|madahi|noheh?|noha/iu', $style)) {
+        return 'madahi';
+    }
     if ($slug === 'podcast' || $slug === 'podcasts' || preg_match('/پادکست|podcast/iu', $style)) {
         return 'podcast';
     }

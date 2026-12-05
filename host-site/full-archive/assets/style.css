@@ -35,6 +35,7 @@ button{cursor:pointer}
 .hero-btn.primary:hover{background:#eef3ff}
 .hero-btn:disabled{opacity:.55;cursor:wait}
 .hero-note{font-size:10.5px;color:rgba(255,255,255,.7)}
+.hero-note.is-error{flex-basis:100%;color:#fecaca;font-weight:bold;line-height:1.9;background:rgba(239,68,68,.18);border:1px solid rgba(254,202,202,.35);border-radius:10px;padding:6px 10px}
 .hero-decoration{position:absolute;left:65px;top:28px;z-index:1;opacity:.12;font-size:80px;transform:rotate(-12deg)}
 .hero-decoration span{display:block;line-height:.6}.hero-decoration span:nth-child(2){margin-right:90px;font-size:55px}.hero-decoration span:nth-child(3){margin-right:35px;font-size:40px}
 
@@ -55,6 +56,21 @@ button{cursor:pointer}
 .sync-meta b{color:var(--text)}
 .sync-current{flex-basis:100%;color:#334155}
 .sync-errors{margin:10px 18px 0 0;color:#b91c1c;font-size:10.5px;max-height:140px;overflow:auto}
+/* گزارش تلاش‌ها / عیب‌یابی (زیر کارت همگام‌سازی) */
+.sync-errors.error,.sync-errors.ok{list-style:none;margin:12px 0 0;padding:10px 12px;border-radius:14px;border:1px solid #fecaca;background:#fff7f7;color:#334155;max-height:320px;font-size:11px;line-height:1.9;direction:rtl}
+.sync-errors.ok{border-color:#bbf7d0;background:#f0fdf4}
+.sync-errors li{padding:3px 0;border-top:1px dashed #e5e7eb;word-break:break-word}
+.sync-errors li:first-child{border-top:0}
+.sync-errors li.sync-detail-intro{color:#64748b;font-size:10.5px}
+.sync-errors li b{color:#0f172a;margin-left:4px}
+.sync-errors li.st-ok{color:#047857}
+.sync-errors li.st-ok b{color:#047857}
+.sync-errors li.st-error{color:#b91c1c}
+.sync-errors li.st-error b{color:#b91c1c}
+.sync-errors li.st-warn{color:#b45309}
+.sync-errors li.st-warn b{color:#b45309}
+.hero-btn.ghost{background:transparent;border-color:rgba(255,255,255,.28)}
+.hero-btn.ghost:hover{background:rgba(255,255,255,.12)}
 
 /* stats */
 .dashboard-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:14px;margin:18px 0 10px}
@@ -134,7 +150,7 @@ button{cursor:pointer}
 .item-status.ok{color:#0b9b70}.item-status.exists{color:#6b7280}.item-status.error{color:var(--danger)}.item-status.ready{color:var(--primary)}.item-status.skip{color:var(--amber)}
 .item-kind{display:inline-block;padding:1px 8px;border-radius:7px;background:#eef1f6;color:#5b6a84;font-size:9.5px;border:1px dashed #d4dbe7}
 .item-kind.sure{border-style:solid;background:#fff}
-.item-kind.k-video{color:#7c3aed}.item-kind.k-album{color:#0f766e}.item-kind.k-podcast{color:#c2410c}.item-kind.k-remix{color:#be185d}.item-kind.k-track,.item-kind.k-playlist{color:#64748b}
+.item-kind.k-video{color:#7c3aed}.item-kind.k-album{color:#0f766e}.item-kind.k-podcast{color:#c2410c}.item-kind.k-remix{color:#be185d}.item-kind.k-madahi{color:#7e22ce}.item-kind.k-track,.item-kind.k-playlist{color:#64748b}
 .item-main h3{font-size:12.5px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
 .item-note{display:block;color:var(--muted);font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .post-item.st-failed .item-note{color:#b91c1c}

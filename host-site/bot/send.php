@@ -23,6 +23,7 @@ if (!function_exists('bm_send_probe')) {
             'album'    => 'آلبوم',
             'podcast'  => 'پادکست',
             'remix'    => 'ریمیکس',
+            'madahi'   => 'مداحی / نوحه',
             'track'    => 'قطعه‌ی داخل آلبوم',
             'playlist' => 'پلی‌لیست',
         ];
@@ -30,7 +31,7 @@ if (!function_exists('bm_send_probe')) {
     }
 
     /**
-     * حدس نوع از نامک لینک (بدون خواندن صفحه؛ برای نمایش در فهرست‌ها): album | video | remix | podcast | '' (تک‌آهنگ یا نامعلوم)
+     * حدس نوع از نامک لینک (بدون خواندن صفحه؛ برای نمایش در فهرست‌ها): album | video | remix | podcast | madahi | ''
      */
     function bm_send_guess_kind($url) {
         $path = strtolower((string) parse_url((string) $url, PHP_URL_PATH));
@@ -46,6 +47,9 @@ if (!function_exists('bm_send_probe')) {
         }
         if (preg_match('#(?:^|-)(?:remix|ramix|rmx)(?:-|$)#', $slug)) {
             return 'remix';
+        }
+        if (preg_match('#(?:^|-)(?:religious|islamic|madahi|noheh?|noha)(?:-|$)#', $slug)) {
+            return 'madahi';
         }
         if (preg_match('#(?:^|-)(?:podcast|podcasts|radio|mix|mixland|episode)(?:-|$)#', $slug)) {
             return 'podcast';
@@ -64,7 +68,7 @@ if (!function_exists('bm_send_probe')) {
     /**
      * خواندن صفحه‌ی مبدأ و تشخیص نوع واقعی (همان قاعده‌ی auto.php):
      *   video → موزیک ویدیو؛ album بدون لینک 320/128 خودش و با بخش «ترک‌های آلبوم» → آلبوم؛ album با لینک فایل → قطعه‌ی آلبوم (track)؛
-     *   playlist → پلی‌لیست؛ music → تک‌آهنگ، و اگر ژانرش پادکست/ریمیکس بود → podcast / remix
+     *   playlist → پلی‌لیست؛ music → تک‌آهنگ، و اگر ژانر یا نامک صفحه پادکست/ریمیکس/مذهبی را نشان دهد → نوع همان‌گروه
      * خروجی: ['ok', 'error', 'kind', 'type' (کلید مسیر ثبت یا '' = رد), 'artist', 'song', 'artist_en', 'song_en', 'image', 'date',
      *          'album_url', 'has_file', 'page' (نتیجه‌ی bm_source_parse)]
      */
@@ -111,6 +115,14 @@ if (!function_exists('bm_send_probe')) {
             $out['type'] = '';
         } else {
             $sub = !empty($page) && function_exists('bm_source_subkind') ? bm_source_subkind($page) : '';
+            if ($sub === '') {
+                // بعضی صفحه‌های remix/podcast/religious در سایت مبدأ با kind=music و بدون ژانر قابل‌خواندن برمی‌گردند؛
+                // نامک لینک را هم مثل تشخیص اولیه‌ی فول آرشیو بررسی کن تا قالب پست/دسته اشتباه نشود.
+                $slug_kind = bm_send_guess_kind($base);
+                if (in_array($slug_kind, ['podcast', 'remix', 'madahi'], true)) {
+                    $sub = $slug_kind;
+                }
+            }
             $out['kind'] = $sub !== '' ? $sub : 'music';
             $out['type'] = $out['kind'];
             if ($parsed['error'] !== '' && empty($page)) {
@@ -197,7 +209,7 @@ if (!function_exists('bm_send_probe')) {
      * ثبت یک لینک مبدأ
      *   $hints      : ['artist', 'song', 'artist_en'] نام‌های فهرست (اختیاری؛ برای مسیر پست‌ساز بر نام‌های صفحه مقدم‌اند)
      *   $same_title : عنوان تکراری با شماره ثبت شود
-     *   $type       : '' = نوع از خودِ صفحه تشخیص داده می‌شود؛ یا music | video | album | podcast | remix برای اجبار مسیر
+     *   $type       : '' = نوع از خودِ صفحه تشخیص داده می‌شود؛ یا music | video | album | podcast | remix | madahi برای اجبار مسیر
      */
     function bm_send_import($url, array $hints = [], $same_title = false, $type = '') {
         $url = trim((string) $url);

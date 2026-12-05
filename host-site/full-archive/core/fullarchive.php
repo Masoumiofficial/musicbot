@@ -17,6 +17,14 @@
 
 if (!function_exists('bmfa_table')) {
 
+    /**
+     * شماره‌ی نسخه‌ی این کتابخانه — index.php و api.php با آن می‌فهمند فایل‌های پوشه‌ی core هم‌نسخه‌اند یا یکی قدیمی مانده
+     * (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شوند، به‌جای خطای گنگ «action ناشناخته» پیام روشن داده می‌شود)
+     */
+    function bmfa_version() {
+        return 5;
+    }
+
     function bmfa_table() {
         global $wpdb;
         return $wpdb->prefix . 'bm_fullarchive';
@@ -35,6 +43,7 @@ if (!function_exists('bmfa_table')) {
             'album'    => 'آلبوم',
             'podcast'  => 'پادکست',
             'remix'    => 'ریمیکس',
+            'madahi'   => 'مداحی / نوحه',
             'track'    => 'قطعه‌ی آلبوم',
             'playlist' => 'پلی‌لیست',
         ];
@@ -97,7 +106,7 @@ if (!function_exists('bmfa_table')) {
         if (!is_array($state)) {
             $state = [];
         }
-        return $state + ['sitemaps' => [], 'built_at' => 0, 'updated_at' => 0, 'index_url' => ''];
+        return $state + ['sitemaps' => [], 'built_at' => 0, 'updated_at' => 0, 'index_url' => '', 'index_effective' => '', 'index' => []];
     }
 
     function bmfa_save_state(array $state) {
@@ -162,29 +171,215 @@ if (!function_exists('bmfa_table')) {
         return preg_match('/(\d+)\.xml$/', $name, $m) ? (int) $m[1] : 1;
     }
 
-    /**
-     * خواندن sitemap index: [['url', 'lastmod', 'group', 'order'], …] فقط گروه‌های post و artist
-     * خروجی: ['ok' => bool, 'error' => '', 'sitemaps' => [...]]
-     */
-    function bmfa_sitemap_index($index_url) {
-        $out      = ['ok' => false, 'error' => '', 'sitemaps' => []];
-        $response = bm_source_http_get($index_url, 40);
-        if ($response['body'] === '' || $response['code'] >= 400) {
-            $out['error'] = 'نقشه‌ی سایت مبدأ خوانده نشد (' . ($response['error'] !== '' ? 'cURL: ' . $response['error'] : 'HTTP ' . $response['code']) . ')';
-            return $out;
+    /** پاسخ HTTP موفق و غیرخالی؟ */
+    function bmfa_http_ok(array $r) {
+        return isset($r['body'], $r['code']) && $r['body'] !== '' && (string) (isset($r['error']) ? $r['error'] : '') === '' && (int) $r['code'] > 0 && (int) $r['code'] < 400;
+    }
+
+    /** «12345» → «12.1 KB» */
+    function bmfa_human_bytes($n) {
+        $n = (int) $n;
+        if ($n >= 1048576) {
+            return round($n / 1048576, 1) . ' MB';
         }
-        if (!preg_match_all('#<sitemap>(.*?)</sitemap>#is', $response['body'], $blocks)) {
-            // خودش یک urlset است (نه index): همان یک فایل
-            if (strpos($response['body'], '<urlset') !== false) {
-                $out['ok']         = true;
-                $out['sitemaps'][] = ['url' => $index_url, 'lastmod' => '', 'group' => 'post', 'order' => 1];
-                return $out;
+        if ($n >= 1024) {
+            return round($n / 1024, 1) . ' KB';
+        }
+        return $n . ' B';
+    }
+
+    /**
+     * اگر به‌جای فایل، صفحه‌ی چالش/مسدودسازی (Cloudflare، ArvanCloud، WAF) یا — وقتی XML انتظار داریم — یک صفحه‌ی HTML برگشته باشد،
+     * توضیح کوتاه برمی‌گرداند؛ وگرنه '' (پاسخ قابل استفاده است)
+     */
+    function bmfa_block_reason($body, $code, $expect_xml = true) {
+        $code = (int) $code;
+        $head = substr((string) $body, 0, 6000);
+        if ($head !== '') {
+            if (preg_match('/cf-browser-verification|cf_chl_opt|<title>\s*Just a moment|Checking your browser before|Attention Required!|cf-error-details|error code: 10[0-9]{2}/i', $head)
+                || ($code >= 400 && preg_match('/cloudflare/i', $head) && preg_match('/Ray ID/i', $head))) {
+                return 'صفحه‌ی چالش/مسدودسازی Cloudflare به‌جای فایل برگشت (سایت مبدأ، IP سرور شما را ربات تشخیص می‌دهد)';
             }
-            $out['error'] = 'ساختار نقشه‌ی سایت مبدأ شناخته نشد (نه sitemapindex است نه urlset)';
-            return $out;
+            if (preg_match('/ddos-guard|ddos protection|g-recaptcha|h-captcha|arvancloud.*(challenge|captcha|protect)/i', $head)) {
+                return 'صفحه‌ی محافظت ضد ربات (CAPTCHA / DDoS protection) به‌جای فایل برگشت';
+            }
+        }
+        if ($code === 403) {
+            return 'سایت مبدأ درخواست سرور را رد کرد (403)';
+        }
+        if ($code === 429) {
+            return 'سایت مبدأ درخواست‌ها را محدود کرده است (429 — چند دقیقه بعد دوباره بزنید)';
+        }
+        if ($code === 503) {
+            return 'سایت مبدأ موقتاً در دسترس نیست یا صفحه‌ی چالش داده است (503)';
+        }
+        if ($expect_xml && $head !== '' && stripos($head, '<urlset') === false && stripos($head, '<sitemapindex') === false && preg_match('/<html|<!doctype html/i', $head)) {
+            $title = preg_match('#<title>(.*?)</title>#is', $head, $m) ? trim(preg_replace('/\s+/u', ' ', strip_tags($m[1]))) : '';
+            return 'به‌جای فایل XML یک صفحه‌ی HTML برگشت' . ($title !== '' ? ' («' . mb_substr($title, 0, 60) . '»)' : '');
+        }
+        return '';
+    }
+
+    /** گزارش یک تلاش برای عیب‌یابی: «cURL: HTTP 403 · 1.2 KB · صفحه‌ی چالش Cloudflare …» */
+    function bmfa_describe_attempt(array $r) {
+        $names = ['curl' => 'cURL', 'curl-http1' => 'cURL (HTTP/1.1)', 'wp-http' => 'HTTP وردپرس'];
+        $via   = isset($r['via']) ? (string) $r['via'] : 'curl';
+        $s     = (isset($names[$via]) ? $names[$via] : $via) . ': ';
+        if (!empty($r['error'])) {
+            return $s . 'خطا — ' . $r['error'];
+        }
+        $s .= 'HTTP ' . (int) $r['code'] . ' · ' . bmfa_human_bytes(strlen((string) $r['body']));
+        if (!empty($r['block'])) {
+            return $s . ' · ' . $r['block'];
+        }
+        if ($r['body'] !== '' && (int) $r['code'] < 400) {
+            $s .= ' · ' . (stripos($r['body'], '<sitemapindex') !== false ? 'sitemapindex' : (stripos($r['body'], '<urlset') !== false ? 'urlset' : (preg_match('/<html|<!doctype html/i', substr($r['body'], 0, 2000)) ? 'HTML' : 'محتوای ناشناخته')));
+        }
+        return $s;
+    }
+
+    /** اگر همه‌ی راه‌ها یک نتیجه داشتند، گزارش‌ها در یک خط خلاصه می‌شود */
+    function bmfa_compact_attempts(array $attempts) {
+        if (count($attempts) < 2) {
+            return $attempts;
+        }
+        $texts = [];
+        foreach ($attempts as $a) {
+            $texts[] = preg_replace('/^[^:]+: /u', '', $a);
+        }
+        if (count(array_unique($texts)) === 1) {
+            return ['هر ' . count($attempts) . ' راه: ' . $texts[0]];
+        }
+        return $attempts;
+    }
+
+    /** متن خطای یک پاسخ ناموفق برای پیام کاربر */
+    function bmfa_error_text(array $r) {
+        if (!empty($r['error'])) {
+            return 'cURL: ' . $r['error'];
+        }
+        if (!empty($r['block'])) {
+            return $r['block'] . ' (HTTP ' . (int) $r['code'] . ')';
+        }
+        if ((string) $r['body'] === '') {
+            return 'پاسخ خالی (HTTP ' . (int) $r['code'] . ')';
+        }
+        return 'HTTP ' . (int) $r['code'];
+    }
+
+    /**
+     * GET با چند راه پشت‌سرهم تا یکی جواب درست بدهد:
+     *   1) cURL معمولی (bm_source_http_get — همان که آرشیو با آن فهرست هنرمند را می‌خواند)
+     *   2) cURL با HTTP/1.1 و Accept مخصوص XML (بعضی سرورها با HTTP/2 خطای پروتکل می‌دهند)
+     *   3) واسط HTTP وردپرس (wp_remote_get؛ تنظیمات پراکسی/SSL وردپرس را دارد)
+     * خروجی مثل bm_source_http_get + 'via' (راه موفق)، 'block' (دلیل مسدودسازی یا '')، 'attempts' (گزارش هر تلاش برای عیب‌یابی)
+     */
+    function bmfa_http_get($url, $timeout = 90, $expect_xml = true) {
+        $url      = (string) $url;
+        $accept   = $expect_xml ? 'application/xml,text/xml;q=0.9,*/*;q=0.8' : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+        $attempts = [];
+        $best     = null;
+        $tries    = [
+            ['via' => 'curl', 'opts' => []],
+            ['via' => 'curl-http1', 'opts' => ['http1' => true, 'accept' => $accept, 'memo' => false]],
+        ];
+        foreach ($tries as $try) {
+            $r          = bm_source_http_get($url, $timeout, $try['opts']);
+            $r['via']   = $try['via'];
+            $r['block'] = bmfa_block_reason($r['body'], $r['code'], $expect_xml);
+            $attempts[] = bmfa_describe_attempt($r);
+            if (bmfa_http_ok($r) && $r['block'] === '') {
+                $r['attempts'] = $attempts;
+                return $r;
+            }
+            if ($best === null || (bmfa_http_ok($r) && !bmfa_http_ok($best))) {
+                $best = $r;
+            }
+            if ($r['error'] === '' && (int) $r['code'] === 404) {
+                break; // 404 واقعی: تلاش با راه دیگر فایده ندارد
+            }
+        }
+        if (function_exists('wp_remote_get') && !($best['error'] === '' && (int) $best['code'] === 404)) {
+            $wp = wp_remote_get($url, [
+                'timeout'     => min(60, max(10, (int) $timeout)),
+                'redirection' => 8,
+                'sslverify'   => false,
+                'user-agent'  => bm_source_user_agent(),
+                'headers'     => ['Accept' => $accept, 'Accept-Language' => 'fa-IR,fa;q=0.9,en;q=0.7'],
+                'decompress'  => true,
+            ]);
+            $r = ['body' => '', 'code' => 0, 'error' => '', 'url' => $url, 'via' => 'wp-http'];
+            if (is_wp_error($wp)) {
+                $r['error'] = (string) $wp->get_error_message();
+            } else {
+                $r['body'] = (string) wp_remote_retrieve_body($wp);
+                $r['code'] = (int) wp_remote_retrieve_response_code($wp);
+            }
+            $r['block'] = bmfa_block_reason($r['body'], $r['code'], $expect_xml);
+            $attempts[] = bmfa_describe_attempt($r);
+            if (bmfa_http_ok($r) && $r['block'] === '') {
+                $r['attempts'] = $attempts;
+                return $r;
+            }
+            if ($best === null || (bmfa_http_ok($r) && !bmfa_http_ok($best))) {
+                $best = $r;
+            }
+        }
+        $best['attempts'] = bmfa_compact_attempts($attempts);
+        return $best;
+    }
+
+    /** آدرس‌های نامزد برای نقشه‌ی اصلی: آدرسی که دفعه‌ی قبل جواب داد، آدرس config، و نام‌های رایج روی همان دامنه */
+    function bmfa_index_candidates($configured) {
+        $list  = [];
+        $state = bmfa_state();
+        if (!empty($state['index_effective']) && is_string($state['index_effective'])) {
+            $list[] = $state['index_effective'];
+        }
+        $list[] = (string) $configured;
+        $p = parse_url((string) $configured);
+        if (!empty($p['host'])) {
+            $base = (isset($p['scheme']) ? $p['scheme'] : 'https') . '://' . $p['host'] . (isset($p['port']) ? ':' . $p['port'] : '');
+            foreach (['/sitemap_index.xml', '/sitemap.xml', '/wp-sitemap.xml'] as $alt) {
+                $list[] = $base . $alt;
+            }
+        }
+        return array_values(array_unique(array_filter($list, 'strlen')));
+    }
+
+    /** آدرس‌های «Sitemap:» در robots.txt همان دامنه (پشتیبان وقتی نام‌های رایج جواب ندادند) */
+    function bmfa_robots_sitemaps($configured, array $skip = []) {
+        $p = parse_url((string) $configured);
+        if (empty($p['host'])) {
+            return [];
+        }
+        $base = (isset($p['scheme']) ? $p['scheme'] : 'https') . '://' . $p['host'] . (isset($p['port']) ? ':' . $p['port'] : '');
+        $r    = bm_source_http_get($base . '/robots.txt', 30, ['memo' => false]);
+        if (!bmfa_http_ok($r) || !preg_match_all('/^\s*sitemap\s*:\s*(\S+)/im', $r['body'], $m)) {
+            return [];
+        }
+        $out = [];
+        foreach ($m[1] as $url) {
+            $url = trim($url);
+            if (filter_var($url, FILTER_VALIDATE_URL) && !in_array($url, $skip, true) && !in_array($url, $out, true)) {
+                $out[] = $url;
+            }
+        }
+        return array_slice($out, 0, 3);
+    }
+
+    /** بدنه‌ی یک sitemapindex (یا urlset تکی) → [['url', 'lastmod', 'group', 'order'], …] فقط گروه‌های post و artist؛ [] = چیزی پیدا نشد */
+    function bmfa_parse_index($body, $self_url) {
+        $list = [];
+        $body = bmfa_xml_plain($body);
+        if (!preg_match_all('#<sitemap(?:\s[^>]*)?>(.*?)</sitemap>#is', $body, $blocks)) {
+            if (stripos($body, '<urlset') !== false && preg_match('#<url(?:\s[^>]*)?>#i', $body)) {
+                return [['url' => (string) $self_url, 'lastmod' => '', 'group' => 'post', 'order' => 1]]; // خودش یک urlset است (نه index)
+            }
+            return [];
         }
         foreach ($blocks[1] as $block) {
-            if (!preg_match('#<loc>\s*(.*?)\s*</loc>#is', $block, $m)) {
+            if (!preg_match('#<loc(?:\s[^>]*)?>\s*(.*?)\s*</loc>#is', $block, $m)) {
                 continue;
             }
             $url   = html_entity_decode(trim($m[1]), ENT_QUOTES, 'UTF-8');
@@ -192,14 +387,71 @@ if (!function_exists('bmfa_table')) {
             if ($group === 'skip') {
                 continue;
             }
-            $lastmod = preg_match('#<lastmod>\s*(.*?)\s*</lastmod>#is', $block, $lm) ? trim($lm[1]) : '';
-            $out['sitemaps'][] = ['url' => $url, 'lastmod' => $lastmod, 'group' => $group, 'order' => bmfa_sitemap_order($url)];
+            $lastmod = preg_match('#<lastmod(?:\s[^>]*)?>\s*(.*?)\s*</lastmod>#is', $block, $lm) ? trim($lm[1]) : '';
+            $list[]  = ['url' => $url, 'lastmod' => $lastmod, 'group' => $group, 'order' => bmfa_sitemap_order($url)];
         }
-        $out['ok'] = !empty($out['sitemaps']);
+        return $list;
+    }
+
+    /**
+     * خواندن sitemap index: [['url', 'lastmod', 'group', 'order'], …] فقط گروه‌های post و artist
+     * اگر آدرس config جواب نداد، نام‌های رایج (sitemap_index.xml، wp-sitemap.xml) و آدرس‌های robots.txt هم امتحان می‌شوند.
+     * خروجی: ['ok' => bool, 'error' => '', 'sitemaps' => [...], 'url' => آدرسی که جواب داد, 'detail' => [گزارش تلاش‌ها برای عیب‌یابی]]
+     */
+    function bmfa_sitemap_index($index_url) {
+        $out        = ['ok' => false, 'error' => '', 'sitemaps' => [], 'url' => '', 'detail' => []];
+        $candidates = bmfa_index_candidates($index_url);
+        $queue      = $candidates;
+        $first      = null;
+        $robots     = false;
+        $tried      = 0;
+        while (!empty($queue) && $tried < 7) {
+            $url = array_shift($queue);
+            $tried++;
+            $r    = bmfa_http_get($url, 90, true);
+            $name = basename((string) parse_url($url, PHP_URL_PATH));
+            foreach ($r['attempts'] as $attempt) {
+                $out['detail'][] = $name . ' — ' . $attempt;
+            }
+            if ($first === null) {
+                $first = $r;
+            }
+            $parsed = (bmfa_http_ok($r) && $r['block'] === '') ? bmfa_parse_index($r['body'], $url) : [];
+            if (!empty($parsed)) {
+                $out['ok']       = true;
+                $out['sitemaps'] = $parsed;
+                $out['url']      = $url;
+                break;
+            }
+            if (bmfa_http_ok($r) && $r['block'] === '') {
+                $out['detail'][] = $name . ' — فایلی از نوع post-sitemap / artists-sitemap در آن نبود (ساختار عوض شده؟)';
+            }
+            if ($r['error'] !== '' && (int) $r['code'] === 0) {
+                $out['detail'][] = 'سرور اصلاً به دامنه‌ی مبدأ وصل نشد؛ آدرس‌های دیگر امتحان نمی‌شوند';
+                break; // اتصال برقرار نمی‌شود (DNS/فایروال/قطعی): امتحان مسیرهای دیگرِ همان دامنه فایده ندارد
+            }
+            if (empty($queue) && !$robots) {
+                $robots = true;
+                $queue  = bmfa_robots_sitemaps($index_url, $candidates);
+                if (!empty($queue)) {
+                    $out['detail'][] = 'robots.txt — ' . count($queue) . ' آدرس نقشه پیدا شد؛ امتحان می‌شود';
+                }
+            }
+        }
         if (!$out['ok']) {
-            $out['error'] = 'در نقشه‌ی سایت مبدأ فایلی از نوع post-sitemap / artists-sitemap نبود';
+            $out['error'] = 'نقشه‌ی سایت مبدأ خوانده نشد — ' . ($first ? bmfa_error_text($first) : 'آدرسی برای بررسی نبود');
         }
         return $out;
+    }
+
+    /** مشخصات یک فایل نقشه از روی نامش (post-sitemap12.xml) — از فهرست ذخیره‌شده در آخرین plan؛ null = ناشناخته */
+    function bmfa_resolve_sitemap($name) {
+        $name  = basename(trim((string) $name));
+        $state = bmfa_state();
+        if ($name !== '' && !empty($state['index'][$name]) && is_array($state['index'][$name]) && !empty($state['index'][$name]['url'])) {
+            return $state['index'][$name];
+        }
+        return null;
     }
 
     /**
@@ -210,9 +462,16 @@ if (!function_exists('bmfa_table')) {
     function bmfa_plan($force = false) {
         $index = bmfa_sitemap_index(bmfa_index_url());
         if (!$index['ok']) {
-            return ['ok' => false, 'error' => $index['error'], 'queue' => [], 'total' => 0, 'done' => 0];
+            return ['ok' => false, 'error' => $index['error'], 'detail' => $index['detail'], 'queue' => [], 'total' => 0, 'done' => 0];
         }
         $state = bmfa_state();
+        // فهرست فایل‌ها با نامشان ذخیره می‌شود تا هر step فقط «نام» بفرستد (نه آدرس کامل — بعضی فایروال‌های هاست، پارامتر حاوی لینک را مسدود می‌کنند)
+        $state['index']           = [];
+        $state['index_effective'] = $index['url'];
+        foreach ($index['sitemaps'] as $sm) {
+            $state['index'][basename((string) parse_url($sm['url'], PHP_URL_PATH))] = ['url' => $sm['url'], 'lastmod' => $sm['lastmod'], 'group' => $sm['group']];
+        }
+        bmfa_save_state($state);
         $queue = [];
         $done  = 0;
         foreach ($index['sitemaps'] as $sm) {
@@ -229,26 +488,40 @@ if (!function_exists('bmfa_table')) {
             }
             return $y['order'] - $x['order'];
         });
-        return ['ok' => true, 'error' => '', 'queue' => $queue, 'total' => count($index['sitemaps']), 'done' => $done];
+        return ['ok' => true, 'error' => '', 'detail' => $index['detail'], 'queue' => $queue, 'total' => count($index['sitemaps']), 'done' => $done, 'index_url' => $index['url']];
     }
 
     /** url های یک فایل نقشه: [['loc', 'lastmod', 'image'], …] */
     function bmfa_parse_urlset($xml) {
         $rows = [];
-        if (!preg_match_all('#<url>(.*?)</url>#is', (string) $xml, $blocks)) {
+        $xml  = bmfa_xml_plain($xml);
+        if (!preg_match_all('#<url(?:\s[^>]*)?>(.*?)</url>#is', $xml, $blocks)) {
             return $rows;
         }
         foreach ($blocks[1] as $block) {
-            if (!preg_match('#<loc>\s*(.*?)\s*</loc>#is', $block, $m)) {
+            if (!preg_match('#<loc(?:\s[^>]*)?>\s*(.*?)\s*</loc>#is', $block, $m)) {
                 continue;
             }
             $rows[] = [
                 'loc'     => html_entity_decode(trim($m[1]), ENT_QUOTES, 'UTF-8'),
-                'lastmod' => preg_match('#<lastmod>\s*(.*?)\s*</lastmod>#is', $block, $lm) ? trim($lm[1]) : '',
-                'image'   => preg_match('#<image:loc>\s*(.*?)\s*</image:loc>#is', $block, $im) ? html_entity_decode(trim($im[1]), ENT_QUOTES, 'UTF-8') : '',
+                'lastmod' => preg_match('#<lastmod(?:\s[^>]*)?>\s*(.*?)\s*</lastmod>#is', $block, $lm) ? trim($lm[1]) : '',
+                'image'   => preg_match('#<image:loc(?:\s[^>]*)?>\s*(.*?)\s*</image:loc>#is', $block, $im) ? html_entity_decode(trim($im[1]), ENT_QUOTES, 'UTF-8') : '',
             ];
         }
         return $rows;
+    }
+
+    /**
+     * XML نقشه را برای regexهای ساده آماده می‌کند: BOM و CDATA حذف، پیشوند namespace تگ‌های اصلی (<sm:url>، <s:loc>) برداشته می‌شود
+     * (image:loc دست نمی‌خورد)
+     */
+    function bmfa_xml_plain($xml) {
+        $xml = (string) $xml;
+        if (strncmp($xml, "\xEF\xBB\xBF", 3) === 0) {
+            $xml = substr($xml, 3);
+        }
+        $xml = preg_replace('/<!\[CDATA\[(.*?)\]\]>/s', '$1', $xml);
+        return preg_replace('#<(/?)(?!image:)[A-Za-z][\w.-]*:(sitemapindex|sitemap|urlset|url|loc|lastmod)\b#i', '<$1$2', $xml);
     }
 
     /** شناسه‌ی عددی و نامک از لینک پست مبدأ /{id}/{slug} — یا null */
@@ -301,9 +574,9 @@ if (!function_exists('bmfa_table')) {
             $out['error'] = 'این فایل جزو نقشه‌های پست/هنرمند نیست';
             return $out;
         }
-        $response = bm_source_http_get($url, 90);
-        if ($response['body'] === '' || $response['code'] >= 400) {
-            $out['error'] = 'خوانده نشد (' . ($response['error'] !== '' ? 'cURL: ' . $response['error'] : 'HTTP ' . $response['code']) . ')';
+        $response = bmfa_http_get($url, 90, true);
+        if (!bmfa_http_ok($response) || $response['block'] !== '') {
+            $out['error'] = 'خوانده نشد (' . bmfa_error_text($response) . ')';
             return $out;
         }
         $rows = bmfa_parse_urlset($response['body']);
@@ -810,7 +1083,7 @@ if (!function_exists('bmfa_table')) {
         if ($row->artist_slug !== '' && $row->artist_slug !== '-') {
             $hints['artist_en'] = bmfa_slug_words((string) $row->artist_slug);
         }
-        $forced = ((int) $row->sure === 1 && in_array((string) $row->kind, ['video', 'album', 'podcast', 'remix'], true)) ? (string) $row->kind : '';
+        $forced = ((int) $row->sure === 1 && in_array((string) $row->kind, ['video', 'album', 'podcast', 'remix', 'madahi'], true)) ? (string) $row->kind : '';
         $result = bm_send_import((string) $row->url, $hints, (bool) $same_title, $forced);
         if ($forced !== '' && $result['status'] === 'error' && in_array($result['reason'], ['nofile', 'tracks', 'kind'], true)) {
             // نوعِ فهرست هنرمند با صفحه نخواند (مثلاً «ویدیو»یی که فقط mp3 دارد): یک بار با تشخیص خودِ صفحه
@@ -821,7 +1094,7 @@ if (!function_exists('bmfa_table')) {
             $result['title'] = trim($row->artist . ' – ' . $row->song, ' –');
         }
         if ($result['status'] === 'ok' || $result['status'] === 'exists') {
-            if ($row->artist === '' && !empty($result['title']) && preg_match('/^دانلود\s+(?:آهنگ|ریمیکس|مداحی|پادکست|موزیک[\s\x{200C}]*وید[یئ]و|آلبوم)\s+(.+?)\s+از\s+(.+)$/u', (string) $result['title'], $m)) {
+            if ($row->artist === '' && !empty($result['title']) && preg_match('/^دانلود\s+(?:آهنگ|ریمیکس|مداحی|پادکست|نوحه\s+\(مداحی\)\s+جدید|موزیک[\s\x{200C}]*وید[یئ]و|آلبوم)\s+(.+?)\s+از\s+(.+)$/u', (string) $result['title'], $m)) {
                 $result['song_fa']   = trim($m[1]);
                 $result['artist_fa'] = trim($m[2]);
             }
@@ -846,5 +1119,55 @@ if (!function_exists('bmfa_table')) {
         $wpdb->query('TRUNCATE TABLE ' . bmfa_artists_table());
         delete_option('bm_fullarchive_state');
         return true;
+    }
+
+    /**
+     * عیب‌یابی اتصال سرور به سایت مبدأ (برای وقتی «به‌روزرسانی فهرست» خطا می‌دهد): نسخه‌ی PHP/cURL، وضعیت جدول‌ها، نتیجه‌ی خواندن نقشه‌ی اصلی
+     * با همه‌ی راه‌ها، یک فایل نقشه‌ی پست، و یک صفحه‌ی HTML معمولی سایت مبدأ (برای مقایسه: اگر HTML می‌آید ولی XML نه، مشکل از مسدودسازی نقشه است)
+     * خروجی: ['ok' => نقشه خوانده شد؟, 'lines' => [['label', 'text', 'state' => ok|error|info], …]]
+     */
+    function bmfa_diag() {
+        global $wpdb;
+        $lines = [];
+        $curl  = function_exists('curl_version') ? curl_version() : null;
+        $lines[] = ['label' => 'سرور', 'text' => 'PHP ' . PHP_VERSION . ' · cURL ' . ($curl ? $curl['version'] . ' (' . $curl['ssl_version'] . ')' : 'ندارد!') . ' · HTTP وردپرس: ' . (function_exists('wp_remote_get') ? 'هست' : 'نیست'), 'state' => $curl ? 'info' : 'error'];
+        $tables  = bmfa_install();
+        $lines[] = ['label' => 'جدول‌ها', 'text' => $tables ? bmfa_table() . ' و ' . bmfa_artists_table() . ' آماده‌اند' : 'ساخته نشد' . ($wpdb->last_error !== '' ? ' — ' . $wpdb->last_error : ''), 'state' => $tables ? 'ok' : 'error'];
+        $state   = bmfa_state();
+        $lines[] = ['label' => 'آدرس نقشه', 'text' => bmfa_index_url() . (!empty($state['index_effective']) && $state['index_effective'] !== bmfa_index_url() ? ' (آخرین آدرس موفق: ' . $state['index_effective'] . ')' : ''), 'state' => 'info'];
+
+        $index = bmfa_sitemap_index(bmfa_index_url());
+        foreach ($index['detail'] as $d) {
+            $lines[] = ['label' => 'نقشه‌ی اصلی', 'text' => $d, 'state' => 'info'];
+        }
+        $lines[] = ['label' => 'نتیجه', 'text' => $index['ok'] ? count($index['sitemaps']) . ' فایل نقشه‌ی پست/هنرمند در ' . basename((string) parse_url($index['url'], PHP_URL_PATH)) . ' پیدا شد' : $index['error'], 'state' => $index['ok'] ? 'ok' : 'error'];
+
+        if ($index['ok']) {
+            $sample = null;
+            foreach ($index['sitemaps'] as $sm) {
+                if ($sm['group'] === 'post' && ($sample === null || $sm['order'] > $sample['order'])) {
+                    $sample = $sm;
+                }
+            }
+            if ($sample) {
+                $t0   = microtime(true);
+                $r    = bmfa_http_get($sample['url'], 120, true);
+                $rows = (bmfa_http_ok($r) && $r['block'] === '') ? count(bmfa_parse_urlset($r['body'])) : 0;
+                $lines[] = ['label' => 'فایل نقشه‌ی پست', 'text' => basename((string) parse_url($sample['url'], PHP_URL_PATH)) . ' — ' . end($r['attempts']) . ' · ' . round(microtime(true) - $t0, 1) . ' ثانیه' . ($rows ? ' · ' . $rows . ' آدرس' : ''), 'state' => $rows ? 'ok' : 'error'];
+            }
+        }
+
+        // صفحه‌ی HTML معمولی سایت مبدأ (فهرست آهنگ‌های یک هنرمند) — همان مسیری که آرشیو هنرمندان استفاده می‌کند
+        $urls = bmfa_artist_listing_urls('mohsen-chavoshi');
+        $t0   = microtime(true);
+        $r    = bmfa_http_get($urls['music'], 60, false);
+        $ok   = bmfa_http_ok($r) && $r['block'] === '';
+        $lines[] = ['label' => 'صفحه‌ی HTML مبدأ', 'text' => $urls['music'] . ' — ' . end($r['attempts']) . ' · ' . round(microtime(true) - $t0, 1) . ' ثانیه', 'state' => $ok ? 'ok' : 'error'];
+        if (!$index['ok']) {
+            $lines[] = ['label' => 'راهنما', 'state' => 'info', 'text' => $ok
+                ? 'صفحه‌های HTML خوانده می‌شود ولی نقشه‌ی XML نه: سایت مبدأ احتمالاً نقشه‌ی سایت را برای IP سرور/ربات‌ها مسدود کرده است. راه‌حل: $bot_fullarchive_sitemap را در bot/config.php روی نسخه‌ی دیگری از نقشه (مثلاً زیردامنه‌ی اصلی وردپرس مبدأ) بگذارید، یا از هاست بخواهید IP خروجی دیگری بدهد.'
+                : 'سرور شما اصلاً به سایت مبدأ وصل نمی‌شود (DNS/فایروال/محدودیت هاست). از پشتیبانی هاست بخواهید دسترسی خروجی HTTPS به دامنه‌ی مبدأ را باز کند؛ آرشیو هنرمندان هم با همین مشکل کار نمی‌کند.'];
+        }
+        return ['ok' => $index['ok'], 'lines' => $lines];
     }
 }

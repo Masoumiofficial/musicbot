@@ -162,7 +162,7 @@ function bm_media_report_row(array $report, $label) {
 
 /**
  * ورودی اصلی: ثبت یک موزیک ویدیو، آلبوم، پادکست یا ریمیکس از لینک صفحه‌ی مبدأ
- *   $type  : video | album | podcast | remix (کلید نوع در postsaz/config.php؛ هر نوع تک‌فایلی دیگر آن فایل هم پذیرفته می‌شود)
+ *   $type  : video | album | podcast | remix | madahi (کلید نوع در postsaz/config.php؛ هر نوع تک‌فایلی دیگر آن فایل هم پذیرفته می‌شود)
  *   $hints : ['artist' => نام فارسی خواننده از فهرست, 'song' => نام فارسی اثر از فهرست, 'artist_en' => نام انگلیسی خواننده (از نامک جستجو)]
  *            نام‌های فارسی فهرست (همان‌هایی که وضعیت و عنوان در آرشیو با آن‌ها حساب شده) بر نام‌های صفحه مقدم‌اند
  *   $same_title : true = اگر عنوان تکراری بود با شماره ثبت شود
@@ -174,7 +174,7 @@ function bm_media_import($type, $url, array $hints, $same_title) {
         $type_cfg = ps_module_type($type); // کلید نوع در config عوض شده ولی ماژول هست
     }
     if (!$type_cfg) {
-        return bm_media_result('error', 'config', 'نوع «' . $type . '» در postsaz/config.php تعریف نشده است (video، album، podcast، remix …).');
+        return bm_media_result('error', 'config', 'نوع «' . $type . '» در postsaz/config.php تعریف نشده است (video، album، podcast، remix، madahi …).');
     }
     if (!in_array($type_cfg['module'], ['video', 'album', 'single'], true)) {
         return bm_media_result('error', 'input', 'نوع «' . $type . '» قابل ثبت از لینک مبدأ نیست (ماژول ' . $type_cfg['module'] . ').');
@@ -230,7 +230,7 @@ function bm_media_import($type, $url, array $hints, $same_title) {
 }
 
 /* -------------------------------------------------------
- |  تک‌فایلی: پادکست / ریمیکس (ماژول single پست‌ساز — همان فرم «تک‌آهنگ» پست‌ساز با نوع podcast / remix)
+ |  تک‌فایلی: پادکست / ریمیکس / مداحی (ماژول single پست‌ساز با نوع متناظر از postsaz/config.php)
  * ------------------------------------------------------ */
 
 function bm_media_single(array $ctx) {

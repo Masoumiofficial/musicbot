@@ -47,6 +47,11 @@ function ps_types($module = '') {
         }
         $type['key']    = (string) $key;
         $type['module'] = isset($type['module']) ? (string) $type['module'] : 'single';
+        if (!array_key_exists('slug', $type)) {
+            // پسوند نامک پیش‌فرض وقتی در config نیامده (slug): آلبوم/موزیک ویدیو/ریمیکس → /…-album/ /…-video/ /…-remix/ (ps_slug)
+            $defaults     = ['album' => 'album', 'video' => 'video', 'remix' => 'remix'];
+            $type['slug'] = isset($defaults[$type['key']]) ? $defaults[$type['key']] : (isset($defaults[$type['module']]) ? $defaults[$type['module']] : '');
+        }
         if ($module === '' || $type['module'] === $module) {
             $out[$key] = $type;
         }
@@ -65,6 +70,16 @@ function ps_type($key) {
 function ps_module_type($module) {
     $types = ps_types($module);
     return !empty($types) ? reset($types) : null;
+}
+
+/** دسته‌های پیش‌فرض یک نوع؛ برای category_slug فقط همان دسته‌ی موجود انتخاب می‌شود و هیچ ترمی ساخته نمی‌شود */
+function ps_type_category_ids(array $type) {
+    $slug = isset($type['category_slug']) ? sanitize_title((string) $type['category_slug']) : '';
+    if ($slug !== '') {
+        $term = get_term_by('slug', $slug, 'category');
+        return ($term && !is_wp_error($term) && !empty($term->term_id)) ? [(int) $term->term_id] : [];
+    }
+    return array_values(array_unique(array_filter(array_map('intval', (array) (isset($type['categories']) ? $type['categories'] : [])))));
 }
 
 /** کلید تب پنل برای یک نوع: تب جداگانه (tab در config) یا تب عمومی «تک‌آهنگ»/ماژول */
@@ -503,6 +518,34 @@ function ps_title_templates(array $type) {
     return array_merge([$current], $legacy);
 }
 
+/**
+ * نامک (آدرس) پست: «{artist_en} {song_en}» + پسوند نوع (slug در config؛ مثلاً album → mohsen-yeganeh-behet-ghol-midam-album)
+ * تا آدرس آلبوم/موزیک ویدیو/ریمیکسِ هم‌نام با تک‌آهنگ، به‌جای «-2» وردپرس، پسوند معنی‌دار بگیرد. اگر نام به پسوند نوع ختم شود،
+ * تکرارهای انتهایی را یکی می‌کند (مثل «… Remix Remix»، «… Album Album» یا «… Video Video») و پسوند را دوباره نمی‌افزاید؛
+ * بدون نام انگلیسی هم پسوند تنها نمی‌نشیند.
+ */
+function ps_slug(array $type, $artist_en, $song_en) {
+    $slug   = trim("{$artist_en} {$song_en}");
+    $suffix = isset($type['slug']) ? strtolower(trim((string) $type['slug'], " -_")) : '';
+    if ($suffix !== '' && $slug !== '') {
+        // علائم نگارشی انتهایی در نامک وردپرس حذف می‌شوند؛ پیش از مقایسه پاکشان کن تا «Remix)» هم شناخته شود.
+        $trimmed = preg_replace('/[\s\p{P}]+$/u', '', $slug);
+        if ($trimmed !== null) {
+            $slug = $trimmed;
+        }
+        if ($slug !== '') {
+            $suffix_quoted = preg_quote($suffix, '/');
+            // دو یا چند پسوند تکراری انتهای نام را به یکی تبدیل کن؛ مثلاً «Remix Remix»، «Album Album» یا «Video Video».
+            $repeat = '/(?:^|[\s_-])' . $suffix_quoted . '(?:[\s_-]+' . $suffix_quoted . ')+$/i';
+            $slug   = trim((string) preg_replace($repeat, ' ' . $suffix, $slug));
+            if (!preg_match('/(?:^|[\s_-])' . $suffix_quoted . '$/i', $slug)) {
+                $slug .= ' ' . $suffix;
+            }
+        }
+    }
+    return $slug;
+}
+
 function ps_names(array $type, $artist, $song, $artist_en, $song_en) {
     $vars      = ps_type_vars($type, $artist, $song, $artist_en, $song_en);
     $templates = ps_title_templates($type);
@@ -517,7 +560,7 @@ function ps_names(array $type, $artist, $song, $artist_en, $song_en) {
     return [
         'title'     => ps_fill_template($templates[0], $vars),
         'titles'    => $titles, // عنوان فعلی + عنوان‌های الگوی قدیمی (برای تشخیص پست تکراری)
-        'slug'      => trim("{$artist_en} {$song_en}"),
+        'slug'      => ps_slug($type, $artist_en, $song_en),
         'alt'       => trim("{$type['label']} {$artist} {$song}"),
         'file_base' => bm_dl_file_name("{$artist_en} - {$song_en}"),
         'img_name'  => bm_safe_file_name("{$artist_en} {$song_en}"),
@@ -557,7 +600,7 @@ function ps_description(array $type, array $vars, $default) {
 function ps_duplicate_message($duplicate, array $type) {
     $message = 'پستی با همین عنوان وجود دارد (ID ' . (int) $duplicate . ' «' . get_the_title($duplicate) . '»): ' . get_permalink($duplicate)
         . ' — ویرایش: ' . admin_url('post.php?post=' . (int) $duplicate . '&action=edit');
-    $categories = isset($type['categories']) ? array_map('intval', (array) $type['categories']) : [];
+    $categories = ps_type_category_ids($type);
     if (!empty($categories) && !has_category($categories[0], $duplicate)) {
         $term = get_term($categories[0], 'category');
         if ($term && !is_wp_error($term)) {
@@ -569,12 +612,14 @@ function ps_duplicate_message($duplicate, array $type) {
 
 /** لینک آرشیو نوع (دسته‌ی اصلی) برای لینک اول متن پست */
 function ps_type_archive_link(array $type) {
-    $categories = isset($type['categories']) ? (array) $type['categories'] : [];
-    foreach ($categories as $category_id) {
+    foreach (ps_type_category_ids($type) as $category_id) {
         $link = get_category_link((int) $category_id);
         if (is_string($link) && $link !== '') {
             return $link;
         }
+    }
+    if (!empty($type['category_slug'])) {
+        return home_url('/' . trim(sanitize_title((string) $type['category_slug']), '/') . '/');
     }
     return ps_site_url();
 }
@@ -691,11 +736,17 @@ function ps_apply_seo($post_id, $title, $description, array $keywords) {
  * دسته‌ی اول خروجی = دسته‌ی اصلی (اولین دسته‌ی پیش‌فرض نوع که انتخاب شده باشد)
  */
 function ps_selected_categories(array $type) {
-    $defaults = array_map('intval', (array) (isset($type['categories']) ? $type['categories'] : []));
-    $chosen   = array_map('intval', (array) ps_in('categories', []));
+    $defaults = ps_type_category_ids($type);
+    if (!empty($type['category_slug']) && empty($defaults)) {
+        return []; // دسته‌ی دارای نامک اختصاصی الزامی است؛ نبودش نباید با دسته‌ی دیگری جبران شود
+    }
+    $chosen = array_map('intval', (array) ps_in('categories', []));
 
     if (empty(array_filter($chosen))) {
         $chosen = array_merge($defaults, array_map('intval', (array) ps_cfg('extra_categories', [])));
+    }
+    if (!empty($type['category_slug'])) {
+        $chosen = array_merge($defaults, $chosen); // نامک Madahi همیشه دسته‌ی اصلی می‌ماند، حتی اگر فرم دسته‌ی دیگری فرستاد
     }
 
     $valid = [];
@@ -1186,6 +1237,9 @@ function ps_run_single() {
     $type = ps_type(ps_text('type'));
     if (!$type || $type['module'] !== 'single') {
         return ps_fail($report, 'نوع اثر نامعتبر است.');
+    }
+    if (!empty($type['category_slug']) && empty(ps_type_category_ids($type))) {
+        return ps_fail($report, 'دسته‌ی موجود با نامک «' . sanitize_title((string) $type['category_slug']) . '» پیدا نشد؛ نامک دسته را بررسی کنید. هیچ دسته‌ای به‌صورت خودکار ساخته نمی‌شود.');
     }
     $want_publish = ps_in('post_status') !== 'draft';
 

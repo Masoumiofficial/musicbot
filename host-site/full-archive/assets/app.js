@@ -1,25 +1,30 @@
 /**
  * فول آرشیو — منطق صفحه (jQuery)
  *  - همگام‌سازی فهرست با نقشه‌ی سایت مبدأ (plan → step × n → finish) با نوار پیشرفت و امکان توقف
- *  - فیلتر / جست‌وجو / صفحه‌بندی فهرست (core/api.php?action=list)
+ *  - فیلتر / جست‌وجو / صفحه‌بندی فهرست (index.php?bmfa=list → core/api.php)
  *  - ارسال تکی، انتخاب‌شده‌ها، ناموفق‌ها و «همه‌ی ارسال‌نشده‌های فیلتر جاری» با پنجره‌ی پیشرفت
  *  - بررسی یک آیتم (probe) و خواندن فهرست‌های یک هنرمند از مبدأ (enrich)
  */
+// BMFA_APP_VERSION 5 — شماره‌ی نسخه‌ی این فایل؛ core/api.php آن را از متن فایل می‌خواند (باید با BMFA_API_VERSION یکی باشد)
 (function ($) {
     "use strict";
 
-    const API = "core/api.php";
     const cfg = window.bmfaConfig || {};
+    // API اصلی: خودِ index.php (?bmfa=…) که درخواست را به core/api.php می‌سپارد؛ core/api.php مستقیم فقط پشتیبان است
+    // (روی بعضی هاست‌ها درخواست مستقیم به core/api.php با پارامتر «action» خالی به PHP می‌رسید)
+    const API = cfg.pageUrl || "index.php";
+    const API_FALLBACK = cfg.apiUrl || "core/api.php";
     const KINDS = $.extend({"": "تک‌آهنگ؟"}, cfg.kinds || {});
-    const KIND_ICONS = {music: "♪", "": "♪", video: "▶", album: "▤", podcast: "◉", remix: "⟳", track: "▫", playlist: "≡"};
+    const KIND_ICONS = {music: "♪", "": "♪", video: "▶", album: "▤", podcast: "◉", remix: "⟳", madahi: "☾", track: "▫", playlist: "≡"};
     // مهلت هر ارسال (مثل آرشیو هنرمندان): ویدیو/آلبوم/پادکست طولانی‌ترند
-    const SEND_TIMEOUTS = {music: 600000, "": 600000, video: 1500000, album: 1800000, podcast: 900000, remix: 600000, track: 600000, playlist: 600000};
+    const SEND_TIMEOUTS = {music: 600000, "": 600000, video: 1500000, album: 1800000, podcast: 900000, remix: 600000, madahi: 600000, track: 600000, playlist: 600000};
     const LOADER_TEXTS = {
         music: "لطفاً تا پایان عملیات صفحه را نبندید...",
         video: "کیفیت‌های ویدیو به هاست دانلود منتقل می‌شوند؛ ممکن است چند دقیقه طول بکشد — صفحه را نبندید...",
         album: "صفحه‌ی آلبوم و صفحه‌ی هر قطعه خوانده می‌شود و فایل‌ها به هاست دانلود منتقل می‌شوند؛ ممکن است چند دقیقه طول بکشد — صفحه را نبندید...",
         podcast: "فایل‌های 320/128 پادکست به هاست دانلود منتقل می‌شوند؛ پادکست‌های طولانی چند دقیقه طول می‌کشند — صفحه را نبندید...",
-        remix: "فایل‌های 320/128 ریمیکس به هاست دانلود منتقل می‌شوند — صفحه را نبندید..."
+        remix: "فایل‌های 320/128 ریمیکس به هاست دانلود منتقل می‌شوند — صفحه را نبندید...",
+        madahi: "فایل‌های 320/128 نوحه (مداحی) به هاست دانلود منتقل می‌شوند — صفحه را نبندید..."
     };
 
     const state = {
@@ -31,7 +36,8 @@
         syncing: false,
         syncStop: false,
         bulkRunning: false,
-        bulkStop: false
+        bulkStop: false,
+        coreStale: ""  // توضیح وقتی فایل‌های پوشه‌ی core روی هاست قدیمی مانده‌اند ("" = همه هم‌نسخه)
     };
 
     /* ---------- ابزار ---------- */
@@ -61,19 +67,41 @@
         const jd = 1 + (days < 186 ? days % 31 : (days - 186) % 30);
         return fa(jy) + "/" + fa(("0" + jm).slice(-2)) + "/" + fa(("0" + jd).slice(-2));
     }
-    function api(action, data, method, timeout) {
-        data = $.extend({action: action}, data || {});
+    /*
+     * همه‌ی درخواست‌ها POST با بدنه‌ی JSON هستند (نه فرم): نام عملیات در پارامتر bmfa آدرس، در یک کلید بی‌مقدار (bmfa_<نام>؛ برای هاستی که
+     * «مقدار» پارامترها را خراب می‌کند)، در بدنه و در هدر X-BMFA-Action — چهار راه، تا فایروال/بازنویسی هاست نتواند همه را خالی کند؛ سرور اولین راه
+     * سالم را برمی‌دارد. اگر index.php پاسخ JSON نداد (مثلاً 404 یا صفحه‌ی HTML)، یک بار با core/api.php تکرار می‌شود.
+     * method فقط برای سازگاری نگه داشته شده (سرور برای خواندنی‌ها GET را هم می‌پذیرد).
+     */
+    function api(action, data, method, timeout, endpoint) {
+        const payload = $.extend({bmfa: action}, data || {});
+        const base = endpoint || API;
         return new Promise(function (resolve) {
-            $.ajax({type: method || "GET", url: API, data: data, dataType: "json", timeout: timeout || 60000})
+            $.ajax({
+                type: "POST",
+                url: base + (base.indexOf("?") >= 0 ? "&" : "?") + "bmfa=" + encodeURIComponent(action) + "&bmfa_" + action + "=1",
+                data: JSON.stringify(payload),
+                contentType: "application/json; charset=utf-8",
+                processData: false,
+                headers: {"X-BMFA-Action": action},
+                dataType: "json",
+                timeout: timeout || 60000
+            })
                 .done(function (res) {
                     if (!res || typeof res !== "object" || !res.status) res = {status: "error", reason: "unknown", message: "پاسخ نامعتبر از سرور"};
                     resolve(res);
                 })
                 .fail(function (xhr, textStatus) {
+                    const code = xhr && xhr.status ? xhr.status : 0;
+                    if (!endpoint && textStatus !== "timeout" && (textStatus === "parsererror" || code === 404 || code === 405 || code === 403)) {
+                        // index.php به عنوان API جواب نداد → همان درخواست مستقیم به core/api.php
+                        api(action, data, method, timeout, API_FALLBACK).then(resolve);
+                        return;
+                    }
                     let message;
                     if (textStatus === "timeout") message = "زمان انتظار تمام شد؛ ممکن است عملیات روی سرور هنوز ادامه داشته باشد.";
                     else if (textStatus === "parsererror") message = "پاسخ سرور JSON نبود (خطای PHP یا صفحه‌ی ورود): " + String(xhr.responseText || "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 200);
-                    else message = "ارتباط با سرور برقرار نشد" + (xhr && xhr.status ? " (HTTP " + xhr.status + ")" : "") + ".";
+                    else message = "ارتباط با سرور برقرار نشد" + (code ? " (HTTP " + code + ")" : "") + ".";
                     resolve({status: "error", reason: textStatus || "network", message: message});
                 });
         });
@@ -105,26 +133,67 @@
         $("#statPending").text(fa(stats.pending));
         $("#statFailed").text(fa((stats.status && stats.status.failed) || 0));
         const chips = [];
-        const order = ["music", "video", "album", "podcast", "remix", "track", "playlist"];
+        const order = ["music", "video", "album", "podcast", "remix", "madahi", "track", "playlist"];
         const counts = $.extend({}, stats.kind || {});
         counts.music = (counts.music || 0) + (counts[""] || 0);
         order.forEach(function (k) {
             if (!counts[k]) return;
             chips.push('<button type="button" class="kind-chip' + (state.filters.kind === k ? " is-active" : "") + '" data-kind="' + k + '"><i>' + KIND_ICONS[k] + '</i> ' + esc(KINDS[k]) + ' <b>' + fa(counts[k]) + '</b></button>');
         });
-        if (stats.updated_at) {
+        if (state.coreStale) {
+            $("#syncNote").addClass("is-error").text("⚠ " + state.coreStale);
+        } else if (stats.updated_at) {
             const d = new Date(stats.updated_at * 1000);
-            $("#syncNote").text("آخرین به‌روزرسانی: " + jalali(d.toISOString()) + " — " + fa(stats.sitemaps) + " فایل نقشه" + (stats.newest ? " — جدیدترین شناسه: " + fa(stats.newest.id) : ""));
+            $("#syncNote").removeClass("is-error").text("آخرین به‌روزرسانی: " + jalali(d.toISOString()) + " — " + fa(stats.sitemaps) + " فایل نقشه" + (stats.newest ? " — جدیدترین شناسه: " + fa(stats.newest.id) : ""));
         } else {
-            $("#syncNote").text("هنوز فهرستی ساخته نشده؛ روی «به‌روزرسانی فهرست» بزنید (بار اول چند دقیقه طول می‌کشد).");
+            $("#syncNote").removeClass("is-error").text("هنوز فهرستی ساخته نشده؛ روی «به‌روزرسانی فهرست» بزنید (بار اول چند دقیقه طول می‌کشد).");
         }
         $("#kindChips").html(chips.join(""));
     }
+    // هم‌نسخه بودن core/api.php و core/fullarchive.php با این صفحه (از پاسخ stats یا تشخیص خودِ index.php)
+    function checkCore(res) {
+        const need = parseInt(cfg.version, 10) || 0;
+        if (!need) return "";
+        const fromServer = (cfg.coreStale || []).join(" ");
+        let apiStale = fromServer.indexOf("api.php") >= 0 ? fromServer.replace(/.*?(core\/api\.php[^)]*\)).*/, "$1") : "";
+        let libStale = fromServer.indexOf("fullarchive.php") >= 0 ? fromServer.replace(/.*?(core\/fullarchive\.php[^)]*\)).*/, "$1") : "";
+        if (res && res.status === "ok") {
+            // پاسخ خودِ api.php معتبرتر از حدس index.php است (مثلاً وقتی index.php اجازه‌ی خواندن فایل را نداشته)
+            const apiVer = parseInt(res.version, 10) || 1;
+            apiStale = apiVer < need ? "core/api.php (نسخه " + apiVer + ")" : "";
+            if (res.lib !== undefined) { // api.php قدیمی نسخه‌ی کتابخانه را نمی‌فرستد؛ آن‌وقت تشخیص index.php می‌ماند
+                const libVer = parseInt(res.lib, 10) || 1;
+                libStale = libVer < need ? "core/fullarchive.php (نسخه " + libVer + ")" : "";
+            }
+        }
+        const stale = [apiStale, libStale].filter(Boolean);
+        state.coreStale = stale.length ? "فایل‌های پوشه‌ی core روی هاست قدیمی‌اند: " + stale.join(" و ") + " (نسخه‌ی لازم: " + need + ") — نسخه‌ی جدید را دقیقاً داخل پوشه‌ی full-archive/core آپلود کنید؛ تا آن موقع به‌روزرسانی فهرست و عیب‌یابی درست کار نمی‌کنند." : "";
+        if (state.coreStale) $("#syncNote").addClass("is-error").text("⚠ " + state.coreStale);
+        else if ($("#syncNote").hasClass("is-error")) $("#syncNote").removeClass("is-error").text("");
+        return state.coreStale;
+    }
     function loadStats() {
         return api("stats").then(function (res) {
+            checkCore(res);
             if (res.status === "ok") renderStats(res.stats);
+            else showServerReport(res);
             return res;
         });
+    }
+    // سرور نام عملیات را نشناخت (یا خطای دیگری با گزارش «lines» داد): گزارش محیط درخواست در کارت همگام‌سازی نشان داده می‌شود
+    function showServerReport(res, title) {
+        if (!res || res.status === "ok" || !res.lines || !res.lines.length) return false;
+        if (!state.syncing) {
+            $("#syncCard").prop("hidden", false);
+            $("#syncStop").prop("hidden", true);
+            $("#syncBar").css("width", "0%");
+            $("#syncTitle").text(title || (res.unknown_action ? "سرور نام عملیات را نمی‌فهمد" : "خطای سرور"));
+            $("#syncCurrent").text(res.message || "");
+        }
+        const lines = res.lines.slice();
+        if (state.coreStale) lines.unshift({label: "توجه", text: state.coreStale, state: "error"});
+        showSyncDetail(lines, "error", res.unknown_action ? "این فهرست نشان می‌دهد درخواست چگونه به PHP رسیده و کدام فایل‌ها روی هاست هم‌نسخه‌اند — همین را کپی و گزارش کنید:" : "");
+        return true;
     }
 
     /* ---------- فهرست ---------- */
@@ -261,7 +330,7 @@
         $("#postList").addClass("is-busy");
         return api("list", f).then(function (res) {
             $("#postList").removeClass("is-busy");
-            if (res.status !== "ok") { toast("error", "فهرست خوانده نشد", res.message); return res; }
+            if (res.status !== "ok") { toast("error", "فهرست خوانده نشد", res.message); showServerReport(res); return res; }
             renderList(res);
             writeUrl();
             return res;
@@ -415,12 +484,34 @@
         $("#syncBar").css("width", "0%");
         $("#syncDone, #syncTotal, #syncRows, #syncNew").text("0");
         $("#syncTitle").text("در حال خواندن نقشه‌ی سایت مبدأ");
-        $("#syncCurrent").text("خواندن فهرست فایل‌های نقشه (sitemap.xml)...");
+        $("#syncCurrent").text("بررسی نسخه‌ی فایل‌های سرور...");
         $("#syncStop").prop("hidden", false).prop("disabled", false).text("توقف بعد از فایل جاری");
-        const plan = await api("plan", {force: force ? 1 : 0}, "POST", 90000);
+        const st = await api("stats");
+        if (st.status !== "ok") {
+            // خودِ stats جواب نداد (مثلاً سرور نام عملیات را نشناخت): شروع نکردن و نشان دادن گزارش سرور
+            $("#syncTitle").text(st.unknown_action ? "سرور نام عملیات را نمی‌فهمد" : "به‌روزرسانی انجام نشد");
+            $("#syncCurrent").text("خطا: " + st.message + (st.stray ? " — خروجی ناخواسته‌ی PHP: " + st.stray : ""));
+            if (!showServerReport(st)) showSyncDetail(state.coreStale ? [{label: "توجه", text: state.coreStale, state: "error"}] : [], "error");
+            finishSyncUi();
+            return;
+        }
+        if (checkCore(st)) {
+            // فایل‌های core قدیمی‌اند: شروع نکردن بهتر از خطاهای گنگ است
+            $("#syncTitle").text("به‌روزرسانی انجام نشد");
+            $("#syncCurrent").text("فایل‌های پوشه‌ی core روی هاست با این صفحه هم‌نسخه نیستند.");
+            showSyncDetail([{label: "توجه", text: state.coreStale, state: "error"}, {label: "بررسی", text: "بعد از آپلود، آدرس full-archive/index.php?bmfa=stats را در مرورگر باز کنید؛ باید در پاسخ «\"version\":" + cfg.version + "» دیده شود.", state: "info"}], "error");
+            finishSyncUi();
+            return;
+        }
+        $("#syncCurrent").text("خواندن فهرست فایل‌های نقشه (sitemap.xml)...");
+        const plan = await api("plan", {force: force ? 1 : 0}, "POST", 300000);
         if (plan.status !== "ok") {
-            $("#syncCurrent").text("خطا: " + plan.message);
+            $("#syncCurrent").text("خطا: " + plan.message + (plan.stray ? " — خروجی ناخواسته‌ی PHP: " + plan.stray : ""));
             $("#syncTitle").text("نقشه‌ی سایت خوانده نشد");
+            const detail = (plan.detail || []).slice();
+            if (state.coreStale) detail.unshift({label: "توجه", text: state.coreStale, state: "error"});
+            else if (!plan.detail) detail.push({label: "توجه", text: "سرور گزارش تلاش‌ها را نفرستاد؛ یعنی core/api.php یا core/fullarchive.php روی هاست هنوز نسخه‌ی قدیمی است. هر دو فایل را داخل پوشه‌ی full-archive/core جایگزین کنید.", state: "error"});
+            showSyncDetail(detail, "error", "گزارش تلاش‌ها (هر آدرس با سه راه خوانده می‌شود: cURL، cURL با HTTP/1.1، HTTP وردپرس):", "برای بررسی کامل‌تر (نسخه‌ها، جدول‌ها، مقایسه با یک صفحه‌ی HTML مبدأ) دکمه‌ی «عیب‌یابی اتصال» را بزنید.");
             finishSyncUi();
             return;
         }
@@ -433,33 +524,75 @@
             finishSyncUi();
             return;
         }
-        let rows = 0, fresh = 0, errors = 0, stopped = false;
+        let rows = 0, fresh = 0, errors = 0, stopped = false, newArtists = 0;
+        $("#syncErrors").attr("class", "sync-errors");
         for (let i = 0; i < queue.length; i++) {
             const sm = queue[i];
             $("#syncCurrent").text((sm.group === "artist" ? "هنرمندان: " : "پست‌ها: ") + sm.name);
-            const res = await api("step", {url: sm.url, lastmod: sm.lastmod, group: sm.group}, "POST", 180000);
-            if (res.status === "ok") { rows += res.count; fresh += res.new; }
+            // فقط نام فایل فرستاده می‌شود (آدرس کامل را سرور از فهرست plan برمی‌دارد — بعضی فایروال‌های هاست پارامتر حاوی لینک را مسدود می‌کنند)
+            const stepData = {name: sm.name, lastmod: sm.lastmod, group: sm.group};
+            if (sm.url) stepData.url = sm.url; // فقط اگر سرور خودش آدرس داده باشد (سازگاری)
+            const res = await api("step", stepData, "POST", 300000);
+            if (res.status === "ok") { rows += res.count; fresh += res.new; if (res.group === "artist") newArtists += res.new; }
             else {
                 errors++;
-                $("#syncErrors").prop("hidden", false).append("<li>" + esc(res.message) + "</li>");
+                $("#syncErrors").prop("hidden", false).append("<li>" + esc(sm.name + ": " + res.message) + (res.stray ? " <small>(" + esc(res.stray) + ")</small>" : "") + "</li>");
             }
             $("#syncDone").text(fa(i + 1)); $("#syncRows").text(fa(rows)); $("#syncNew").text(fa(fresh));
             $("#syncBar").css("width", Math.round((i + 1) / queue.length * 100) + "%");
             if (state.syncStop && i < queue.length - 1) { stopped = true; break; }
         }
         $("#syncCurrent").text("تطبیق هنرمندان و شمارش...");
-        const fin = await api("finish", {}, "POST", 180000);
+        // اگر هنرمند تازه اضافه شده، ردیف‌های قبلاً بی‌هنرمند هم دوباره تطبیق داده می‌شوند (all=1)
+        const fin = await api("finish", {all: newArtists > 0 || force ? 1 : 0}, "POST", 300000);
         if (fin.status === "ok") renderStats(fin.stats);
         $("#syncTitle").text(stopped ? "خواندن متوقف شد (ادامه با «به‌روزرسانی فهرست»)" : (errors ? "خواندن با چند خطا تمام شد" : "فهرست به‌روز شد"));
-        $("#syncCurrent").text(fa(rows) + " آدرس خوانده شد، " + fa(fresh) + " ردیف تازه" + (fin.status === "ok" ? "، " + fa(fin.matched) + " ردیف به هنرمند وصل شد" : "") + (errors ? "، " + fa(errors) + " فایل خطا داد" : "") + ".");
+        $("#syncCurrent").text(fa(rows) + " آدرس خوانده شد، " + fa(fresh) + " ردیف تازه" + (fin.status === "ok" && fin.matched > 0 ? "، " + fa(fin.matched) + " ردیف دیگر به هنرمند وصل شد" : "") + (fin.status === "ok" ? "، " + fa(fin.artists_with_items) + " هنرمند دارای اثر" : "، تطبیق هنرمندان انجام نشد: " + fin.message) + (errors ? "، " + fa(errors) + " فایل خطا داد" : "") + ".");
         finishSyncUi();
         loadList(1);
     }
     function finishSyncUi() {
         state.syncing = false;
-        $("#syncBtn, #rebuildBtn").prop("disabled", false);
+        $("#syncBtn, #rebuildBtn, #diagBtn").prop("disabled", false);
         $("#syncStop").prop("hidden", true);
         loadStats();
+    }
+    // فهرست جزئیات زیر کارت همگام‌سازی (گزارش تلاش‌ها / عیب‌یابی)؛ lines: رشته یا {label, text, state}
+    function showSyncDetail(lines, cls, intro, outro) {
+        const $box = $("#syncErrors").empty().attr("class", "sync-errors " + (cls || "")).prop("hidden", true);
+        if (!lines || !lines.length) return;
+        if (intro) $box.append('<li class="sync-detail-intro">' + esc(intro) + "</li>");
+        lines.forEach(function (line) {
+            if (typeof line === "string") { $box.append("<li>" + esc(line) + "</li>"); return; }
+            $box.append('<li class="st-' + esc(line.state || "info") + '"><b>' + esc(line.label || "") + ":</b> " + esc(line.text || "") + "</li>");
+        });
+        if (outro) $box.append('<li class="sync-detail-intro">' + esc(outro) + "</li>");
+        $box.prop("hidden", false);
+    }
+    // عیب‌یابی اتصال سرور به سایت مبدأ (index.php?bmfa=diag) — نتیجه در همان کارت همگام‌سازی
+    async function runDiag() {
+        if (state.syncing) return;
+        state.syncing = true;
+        $("#syncBtn, #rebuildBtn, #diagBtn").prop("disabled", true);
+        $("#syncCard").prop("hidden", false);
+        $("#syncErrors").empty().prop("hidden", true);
+        $("#syncBar").css("width", "0%");
+        $("#syncStop").prop("hidden", true);
+        $("#syncTitle").text("عیب‌یابی اتصال به سایت مبدأ");
+        $("#syncCurrent").text("در حال بررسی (چند آدرس با چند راه خوانده می‌شود؛ ممکن است تا یک دقیقه طول بکشد)...");
+        const res = await api("diag", {}, "POST", 300000);
+        if (res.status !== "ok") {
+            $("#syncCurrent").text("عیب‌یابی انجام نشد: " + res.message + (res.stray ? " — " + res.stray : ""));
+            if (!showServerReport(res) && state.coreStale) showSyncDetail([{label: "توجه", text: state.coreStale, state: "error"}], "error");
+        } else {
+            $("#syncBar").css("width", "100%");
+            $("#syncCurrent").text(res.ok ? "نقشه‌ی سایت مبدأ از این سرور خوانده می‌شود؛ حالا «به‌روزرسانی فهرست» را بزنید." : "نقشه‌ی سایت مبدأ از این سرور خوانده نمی‌شود — جزئیات:");
+            const lines = (res.lines || []).slice();
+            if (state.coreStale) lines.unshift({label: "توجه", text: state.coreStale, state: "error"});
+            showSyncDetail(lines, res.ok && !state.coreStale ? "ok" : "error");
+        }
+        state.syncing = false;
+        $("#syncBtn, #rebuildBtn, #diagBtn").prop("disabled", false);
     }
 
     /* ---------- هنرمند: پیشنهاد و خواندن فهرست‌ها ---------- */
@@ -534,6 +667,7 @@
         if (!$("#fStatus").val()) $("#fStatus").val("all");
         if (!$("#fSort").val()) $("#fSort").val("newest");
 
+        checkCore(null);
         renderStats(cfg.stats);
         if (cfg.ready) loadList(state.filters.page);
 
@@ -619,6 +753,7 @@
         // همگام‌سازی
         $("#syncBtn").on("click", function () { sync(false); });
         $("#rebuildBtn").on("click", function () { sync(true); });
+        $("#diagBtn").on("click", runDiag);
         $("#syncStop").on("click", function () {
             if (!state.syncing) return;
             state.syncStop = true;

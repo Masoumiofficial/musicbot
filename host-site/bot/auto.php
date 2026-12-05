@@ -13,6 +13,8 @@
  *     بدون پوشه‌ی postsaz هم خودبه‌خود خاموش است. اولویت با تک‌آهنگ‌های جدید است؛ ویدیو/آلبوم وقتی نوبت می‌گیرد که تک‌آهنگ
  *     جدیدی در فهرست نباشد. بار اولی که فهرست ویدیو/آلبوم خوانده می‌شود فقط $bot_auto_media_first آیتم اول آن (پیش‌فرض ۳) ثبت
  *     می‌شود و بقیه‌ی آیتم‌های آن لحظه «قدیمی» (skipped) حساب می‌شوند — از آن به بعد فقط آیتم‌های تازه‌ی فهرست ثبت می‌شوند.
+ *   - آهنگ‌های ژانر religious: از genre_slug صفحه تشخیص داده می‌شوند و با نوع Madahi پست‌ساز ثبت می‌شوند؛ اگر پست‌ساز نصب نباشد،
+ *     script.php همچنان پست تک‌آهنگ را در دسته‌ی موجود با نامک madahi می‌گذارد.
  *   آزمایش: bot/source-test.php?feed=1 (هر سه فهرست را نشان می‌دهد)
  *
  * دسترسی (دو حالت):
@@ -238,7 +240,7 @@ function bm_auto_item_kind($title, $url) {
 
 /** نام فارسی نوع آیتم برای گزارش */
 function bm_auto_kind_label($kind) {
-    $labels = ['music' => 'تک‌آهنگ', 'video' => 'موزیک ویدیو', 'album' => 'آلبوم', 'playlist' => 'پلی‌لیست'];
+    $labels = ['music' => 'تک‌آهنگ', 'video' => 'موزیک ویدیو', 'album' => 'آلبوم', 'madahi' => 'مداحی / نوحه', 'playlist' => 'پلی‌لیست'];
     return isset($labels[$kind]) ? $labels[$kind] : (string) $kind;
 }
 
@@ -630,11 +632,11 @@ echo '<p>در حال ثبت' . ($cand_kind !== 'music' ? ' (' . bm_auto_kind_lab
 
 /* -------------------------------------------------------
  |  5) ثبت پست — یک آیتم در هر اجرا
- |  آیتم فید که از نامک معلوم نبود: صفحه خوانده می‌شود؛ اگر موزیک ویدیو یا آلبوم بود (و ارسال خودکارش روشن) به مسیر پست‌ساز
- |  می‌رود، وگرنه script.php (که همان صفحه را از حافظه می‌گیرد — bm_source_http_get) تک‌آهنگ را ثبت می‌کند
+ |  آیتم فید که از نامک معلوم نبود: صفحه خوانده می‌شود؛ اگر موزیک ویدیو/آلبوم یا آهنگ ژانر religious بود، در صورت نصب پست‌ساز
+ |  به مسیر نوع‌محور می‌رود؛ وگرنه script.php (که همان صفحه را از حافظه می‌گیرد — bm_source_http_get) ثبتش می‌کند.
  * ------------------------------------------------------ */
 $media_hints = ['artist' => '', 'song' => '', 'artist_en' => ''];
-if ($cand_kind === 'music' && !empty($media_items)) {
+if ($cand_kind === 'music') {
     $probe = bm_source_http_get($candidate, 40);
     if ($probe['body'] !== '' && $probe['code'] < 400) {
         $probe_base   = $probe['url'] !== '' ? $probe['url'] : $candidate;
@@ -648,6 +650,9 @@ if ($cand_kind === 'music' && !empty($media_items)) {
             // صفحه‌ی خودِ آلبوم: بخش «ترک‌های آلبوم» دارد و لینک 320/128 خودش را ندارد؛ صفحه‌ی یک قطعه‌ی آلبوم (لینک 320/128 دارد و
             // نوعش هم album است) مثل قبل به script.php می‌رود که آن را «رد شد» می‌کند
             $cand_kind = 'album';
+        } elseif ($probe_parsed['kind'] === 'music' && $postsaz_dir !== '' && function_exists('bm_source_subkind') && bm_source_subkind($probe_result) === 'madahi') {
+            // مذهبی/religious پایه‌اش «music» است؛ با قالب/دسته‌ی Madahi پست‌ساز ثبتش می‌کنیم.
+            $cand_kind = 'madahi';
         }
         if ($cand_kind !== 'music') {
             $GLOBALS['bm_auto_job']['kind'] = $cand_kind;

@@ -89,6 +89,19 @@ function bm_term_roles() {
 }
 
 /**
+ * شناسه‌ی دسته‌ی موجود با نامک دقیق؛ این تابع هرگز دسته‌ای ایجاد نمی‌کند و در نبود نامک خروجی 0 می‌دهد.
+ */
+function bm_category_id_by_slug($slug) {
+    $slug = sanitize_title((string) $slug);
+    if ($slug === '' || !taxonomy_exists('category')) {
+        return 0;
+    }
+
+    $term = get_term_by('slug', $slug, 'category');
+    return ($term && !is_wp_error($term) && !empty($term->term_id)) ? (int) $term->term_id : 0;
+}
+
+/**
  * نام ترم سایت از روی نام مبدأ: نگاشت ($bot_mood_term_names / $bot_genre_term_names) + پیشوند ($bot_*_term_prefix)
  * «ریتمیک» → «شاد» → «آهنگ شاد»؛ «آهنگ عاشقانه» دوباره پیشوند نمی‌گیرد
  */
