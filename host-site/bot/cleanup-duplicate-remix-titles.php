@@ -21,7 +21,7 @@ header('Content-Type: text/html; charset=utf-8');
 
 /** الگوی واژه‌های فارسی/انگلیسیِ تکراری و مجاور؛ نشانه‌گذاری میانشان هم پذیرفته می‌شود. */
 function bmrt_duplicate_remix_pattern() {
-    return '/(?<![\p{L}\p{N}])(?<word>ریمیکس|remix)(?:[\s\p{Z}\x{200C}\x{200D}\p{P}]+(?:ریمیکس|remix))+(?![\p{L}\p{N}])(?<tail>[\s\p{Z}]*)/iu';
+    return '/(?<![\p{L}\p{N}])(ریمیکس|remix)(?:[\s\p{Z}\x{200C}\x{200D}\p{P}]+(?:ریمیکس|remix))+(?![\p{L}\p{N}])([\s\p{Z}]*)/iu';
 }
 
 /** عنوان پیشنهادی؛ اگر تکراری نبود null برمی‌گرداند. */
@@ -31,9 +31,8 @@ function bmrt_corrected_title($title) {
     if (!preg_match($pattern, $title)) {
         return null;
     }
-    $clean = preg_replace_callback($pattern, function ($match) {
-        return $match['word'] . (!empty($match['tail']) ? ' ' : '');
-    }, $title);
+    // جایگزینی مستقیم؛ فقط واژه‌ی نخست باقی می‌ماند و فاصله‌ی پس از آن حفظ می‌شود.
+    $clean = preg_replace($pattern, '$1$2', $title);
     return is_string($clean) ? trim($clean) : null;
 }
 
