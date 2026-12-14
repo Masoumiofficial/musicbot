@@ -5,7 +5,7 @@
  * آدرس: /bot/cover-repair.php
  * پست را از لینک مبدأ ذخیره‌شده در _bm_source_url یا wp_subcheck می‌خواند، کاور را فقط پیش‌نمایش می‌دهد
  * و پس از انتخاب مجدد و تأیید، همان تصویر را با مسیر معمول ربات (واترمارک/WebP/اندازه‌ها) به وردپرس می‌فرستد.
- * فقط پست‌های منتشرشده و بدون تصویر شاخص؛ پیش‌نمایش دسته‌های ۵تایی و ثبت دسته‌های حداکثر ۳تایی. هیچ کاور موجودی جایگزین نمی‌شود.
+ * فقط پست‌های منتشرشده و بدون تصویر شاخص؛ پیش‌نمایش دسته‌های ۲۰تایی و ثبت دسته‌های حداکثر ۳تایی. هیچ کاور موجودی جایگزین نمی‌شود.
  */
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/auth.php';
@@ -168,7 +168,7 @@ function bmcr_normalize_post_ids($values, $limit = 50) {
 }
 
 /** یک درخواست کوتاه؛ شناسه‌های باقی‌مانده برای درخواست بعدی نگه داشته می‌شوند. */
-function bmcr_split_post_batch(array $ids, $batch_size = 5) {
+function bmcr_split_post_batch(array $ids, $batch_size = 20) {
     $batch_size = max(1, (int) $batch_size);
     return [array_slice($ids, 0, $batch_size), array_slice($ids, $batch_size)];
 }
@@ -193,7 +193,7 @@ function bmcr_preview_image_url($url) {
     return (string) $url;
 }
 
-/** خواندن هم‌زمان حداکثر یک دسته از صفحات منبع؛ در نبود curl_multi، timeout هر صفحه ۲۰ ثانیه است. */
+/** خواندن حداکثر ۲۰ صفحه در چند گروه هم‌زمان؛ برای جلوگیری از فشار زیاد، هر گروه حداکثر ۵ اتصال دارد. */
 function bmcr_read_source_batch(array $posts, $timeout = 20) {
     $urls = [];
     foreach ($posts as $post_id => $post) {
@@ -205,7 +205,14 @@ function bmcr_read_source_batch(array $posts, $timeout = 20) {
     if (!$urls) {
         return [];
     }
-    $responses = bm_source_http_get_many(array_values($urls), max(1, (int) $timeout));
+    $responses = [];
+    $unique_urls = array_values(array_unique(array_values($urls)));
+    $supports_parallel = function_exists('curl_multi_init');
+    $group_size = $supports_parallel ? 5 : 1;
+    $request_timeout = $supports_parallel ? max(1, (int) $timeout) : min(5, max(1, (int) $timeout));
+    foreach (array_chunk($unique_urls, $group_size) as $url_group) {
+        $responses += bm_source_http_get_many($url_group, $request_timeout);
+    }
     $out = [];
     foreach ($urls as $post_id => $url) {
         $response = isset($responses[$url]) && is_array($responses[$url]) ? $responses[$url] : [];
@@ -231,7 +238,7 @@ $bmcr_errors = [];
 $bmcr_messages = [];
 $bmcr_preview = [];
 $bmcr_remaining_ids = [];
-$bmcr_preview_batch_size = 5;
+$bmcr_preview_batch_size = 20;
 $bmcr_restore_batch_size = 3;
 $bmcr_method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper((string) $_SERVER['REQUEST_METHOD']) : 'GET';
 $bmcr_action = isset($_POST['bmcr_action']) && is_scalar($_POST['bmcr_action'])
