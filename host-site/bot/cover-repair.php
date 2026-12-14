@@ -5,7 +5,7 @@
  * آدرس: /bot/cover-repair.php
  * پست را از لینک مبدأ ذخیره‌شده در _bm_source_url یا wp_subcheck می‌خواند، کاور را فقط پیش‌نمایش می‌دهد
  * و پس از انتخاب مجدد و تأیید، همان تصویر را با مسیر معمول ربات (واترمارک/WebP/اندازه‌ها) به وردپرس می‌فرستد.
- * فقط پست‌های منتشرشده و بدون تصویر شاخص؛ پیش‌نمایش دسته‌های ۲۰تایی و ثبت دسته‌های حداکثر ۳تایی. هیچ کاور موجودی جایگزین نمی‌شود.
+ * فقط پست‌های منتشرشده و بدون تصویر شاخص؛ پیش‌نمایش و ثبت دسته‌های حداکثر ۲۰تایی. هیچ کاور موجودی جایگزین نمی‌شود.
  */
 require_once __DIR__ . '/config.php';
 require_once __DIR__ . '/auth.php';
@@ -239,7 +239,7 @@ $bmcr_messages = [];
 $bmcr_preview = [];
 $bmcr_remaining_ids = [];
 $bmcr_preview_batch_size = 20;
-$bmcr_restore_batch_size = 3;
+$bmcr_restore_batch_size = 20;
 $bmcr_method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper((string) $_SERVER['REQUEST_METHOD']) : 'GET';
 $bmcr_action = isset($_POST['bmcr_action']) && is_scalar($_POST['bmcr_action'])
     ? (string) wp_unslash($_POST['bmcr_action'])
@@ -341,6 +341,11 @@ if ($bmcr_method === 'POST' && in_array($bmcr_action, ['preview', 'restore'], tr
                 $bmcr_errors[] = 'برای ثبت کاور، دقیقاً عبارت «بازگردانی» را وارد کنید.';
             } else {
                 $bmcr_remaining_ids = array_values(array_diff($bmcr_remaining_ids, $bmcr_requested_ids));
+                // دانلود هر کاور مهلت محدود دارد تا دسته‌ی ۲۰تایی از مهلت کل درخواست عبور نکند.
+                $bmcr_upload_context = [
+                    'ssl' => ['verify_peer' => false, 'verify_peer_name' => false],
+                    'http' => ['timeout' => 6],
+                ];
                 foreach ($bmcr_requested_ids as $bmcr_id) {
                     if (!isset($bmcr_allowed[$bmcr_id])) {
                         $bmcr_errors[] = 'پست ID ' . $bmcr_id . ' دیگر بدون کاور/منتشرشده نیست؛ از فهرست تازه انتخاب کنید.';
@@ -382,7 +387,7 @@ if ($bmcr_method === 'POST' && in_array($bmcr_action, ['preview', 'restore'], tr
                         $bmcr_title,
                         $bmcr_title,
                         'کاور بازیابی‌شده از MyBia2Music: ' . $bmcr_source,
-                        [],
+                        $bmcr_upload_context,
                         isset($bot_cover_size) ? (int) $bot_cover_size : 1080
                     );
                     $bmcr_has_thumbnail = (bool) get_post_thumbnail_id($bmcr_id);
