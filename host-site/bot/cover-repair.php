@@ -146,6 +146,33 @@ function bmcr_h($value) {
     return esc_html((string) $value);
 }
 
+/** شناسه‌های معتبر و یکتا؛ انتخاب هر درخواست تا ۵۰ مورد (یک صفحه) محدود می‌شود. */
+function bmcr_normalize_post_ids($values, $limit = 50) {
+    $out = [];
+    $seen = [];
+    foreach ((array) $values as $value) {
+        if (!is_scalar($value)) {
+            continue;
+        }
+        $id = (int) $value;
+        if ($id < 1 || isset($seen[$id])) {
+            continue;
+        }
+        $seen[$id] = true;
+        $out[] = $id;
+        if (count($out) >= max(1, (int) $limit)) {
+            break;
+        }
+    }
+    return $out;
+}
+
+/** یک درخواست کوتاه؛ شناسه‌های باقی‌مانده برای درخواست بعدی نگه داشته می‌شوند. */
+function bmcr_split_post_batch(array $ids, $batch_size = 3) {
+    $batch_size = max(1, (int) $batch_size);
+    return [array_slice($ids, 0, $batch_size), array_slice($ids, $batch_size)];
+}
+
 /** HMAC برای اینکه URL تصویر/منبعِ دیده‌شده در پیش‌نمایش در فرم دستکاری نشود. */
 function bmcr_preview_signature($post_id, $source_url, $image_url, $title_hash, $issued_at) {
     $payload = implode("\n", [(int) $post_id, (string) $source_url, (string) $image_url, (string) $title_hash, (int) $issued_at]);
@@ -169,6 +196,7 @@ function bmcr_preview_image_url($url) {
 $bmcr_errors = [];
 $bmcr_messages = [];
 $bmcr_preview = [];
+$bmcr_remaining_ids = [];
 $bmcr_method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper((string) $_SERVER['REQUEST_METHOD']) : 'GET';
 $bmcr_action = isset($_POST['bmcr_action']) && is_scalar($_POST['bmcr_action'])
     ? (string) wp_unslash($_POST['bmcr_action'])
@@ -184,6 +212,12 @@ if ($bmcr_method === 'POST' && in_array($bmcr_action, ['preview', 'restore'], tr
     $bmcr_nonce = isset($_POST['bmcr_nonce']) && is_scalar($_POST['bmcr_nonce'])
         ? (string) wp_unslash($_POST['bmcr_nonce'])
         : '';
+    if ($bmcr_action === 'restore') {
+        $bmcr_pending_posted = isset($_POST['pending_ids']) && is_array($_POST['pending_ids'])
+            ? (array) wp_unslash($_POST['pending_ids'])
+            : [];
+        $bmcr_remaining_ids = bmcr_normalize_post_ids($bmcr_pending_posted, 50);
+    }
     if (!wp_verify_nonce($bmcr_nonce, 'bmcr_restore_missing_covers')) {
         $bmcr_errors[] = 'فرم منقضی یا نامعتبر است؛ صفحه را تازه کنید و دوباره تلاش کنید.';
     } else {
@@ -192,14 +226,19 @@ if ($bmcr_method === 'POST' && in_array($bmcr_action, ['preview', 'restore'], tr
         foreach ($bmcr_current['items'] as $bmcr_row) {
             $bmcr_allowed[(int) $bmcr_row->ID] = $bmcr_row;
         }
-        $bmcr_requested_ids = isset($_POST['post_ids']) && is_array($_POST['post_ids'])
-            ? array_values(array_unique(array_map('intval', (array) wp_unslash($_POST['post_ids']))))
+        $bmcr_posted_ids = isset($_POST['post_ids']) && is_array($_POST['post_ids'])
+            ? (array) wp_unslash($_POST['post_ids'])
             : [];
-        $bmcr_requested_ids = array_values(array_filter($bmcr_requested_ids, function ($id) { return $id > 0; }));
-        if (count($bmcr_requested_ids) > 3) {
-            $bmcr_errors[] = 'برای جلوگیری از پایان مهلت هاست، در هر مرحله حداکثر ۳ پست انتخاب کنید.';
+        $bmcr_requested_ids = bmcr_normalize_post_ids($bmcr_posted_ids, 50);
+        if ($bmcr_action === 'preview' && count($bmcr_requested_ids) > 3) {
+            $bmcr_selected_count = count($bmcr_requested_ids);
+            list($bmcr_requested_ids, $bmcr_remaining_ids) = bmcr_split_post_batch($bmcr_requested_ids, 3);
+            $bmcr_messages[] = 'از ' . number_format_i18n($bmcr_selected_count) . ' انتخاب، این نوبت ۳ مورد پیش‌نمایش می‌شود؛ برای بقیه از دکمه‌ی «پیش‌نمایش ۳ مورد بعدی» استفاده کنید.';
+        }
+        if ($bmcr_action === 'restore' && count($bmcr_requested_ids) > 3) {
+            $bmcr_errors[] = 'فقط مواردی را ثبت کنید که در همین پیش‌نمایش نمایش داده شده‌اند؛ برای دسته‌ی بعدی از دکمه‌ی ادامه استفاده کنید.';
         } elseif (!$bmcr_requested_ids) {
-            $bmcr_errors[] = 'ابتدا یک تا سه پست را انتخاب کنید.';
+            $bmcr_errors[] = 'ابتدا حداقل یک پست را انتخاب کنید.';
         } elseif ($bmcr_action === 'preview') {
             foreach ($bmcr_requested_ids as $bmcr_id) {
                 if (!isset($bmcr_allowed[$bmcr_id])) {
@@ -333,7 +372,7 @@ body{font-family:Tahoma,Arial,sans-serif;background:#f5f6fa;color:#1d2433;margin
 <main>
 <h1>بازیابی کاور پست‌های بدون تصویر</h1>
 <p>پست‌های منتشرشده‌ی بدون تصویر شاخص را پیدا می‌کند و کاور را از صفحه‌ی مبدأ MyBia2Music می‌خواند.</p>
-<div class="note"><strong>ایمن و مرحله‌ای:</strong> ابتدا کاور فقط پیش‌نمایش می‌شود؛ برای ثبت باید همان مورد را دوباره انتخاب و عبارت «بازگردانی» را تأیید کنید. فقط پست‌های بدون کاور بررسی می‌شوند، کاور موجود هرگز جایگزین نمی‌شود، و متن، عنوان، دسته، URL و وضعیت انتشار پست تغییر نمی‌کنند. در هر مرحله حداکثر ۳ کاور ثبت می‌شود.</div>
+<div class="note"><strong>ایمن و مرحله‌ای:</strong> ابتدا کاور فقط پیش‌نمایش می‌شود؛ برای ثبت باید همان مورد را دوباره انتخاب و عبارت «بازگردانی» را تأیید کنید. فقط پست‌های بدون کاور بررسی می‌شوند، کاور موجود هرگز جایگزین نمی‌شود، و متن، عنوان، دسته، URL و وضعیت انتشار پست تغییر نمی‌کنند. اگر بیش از ۳ پست انتخاب کنید، ابزار آن‌ها را در دسته‌های سه‌تایی پیش می‌برد و دکمه‌ی ادامه برای بقیه نشان می‌دهد؛ در هر بار حداکثر ۳ کاور ثبت می‌شود.</div>
 <div class="stats"><div class="stat">پست منتشرشده‌ی بدون تصویر شاخص<b><?php echo number_format_i18n((int) $bmcr_data['missing']); ?></b></div><div class="stat">منبع MyBia معتبر برای بازیابی<b><?php echo number_format_i18n(count($bmcr_data['items'])); ?></b></div><div class="stat">بدون لینک مبدأ قابل استفاده<b><?php echo number_format_i18n((int) $bmcr_data['no_source']); ?></b></div></div>
 <?php if ($bmcr_data['error'] !== '') : ?><div class="bad"><?php echo bmcr_h($bmcr_data['error']); ?></div><?php endif; ?>
 <?php foreach ($bmcr_messages as $bmcr_message) : ?><div class="good"><?php echo bmcr_h($bmcr_message); ?></div><?php endforeach; ?>
@@ -344,6 +383,7 @@ body{font-family:Tahoma,Arial,sans-serif;background:#f5f6fa;color:#1d2433;margin
 <form method="post" action="<?php echo esc_url($bmcr_request_uri); ?>" onsubmit="return confirm('فقط کاور موارد تیک‌خورده به کتابخانه‌ی رسانه افزوده و به‌عنوان تصویر شاخص ثبت شود؟');">
 <input type="hidden" name="bmcr_action" value="restore"><input type="hidden" name="page" value="<?php echo (int) $bmcr_page; ?>">
 <?php wp_nonce_field('bmcr_restore_missing_covers', 'bmcr_nonce'); ?>
+<?php foreach ($bmcr_remaining_ids as $bmcr_pending_id) : ?><input type="hidden" name="pending_ids[]" value="<?php echo (int) $bmcr_pending_id; ?>"><?php endforeach; ?>
 <table><thead><tr><th>ثبت؟</th><th>ID / عنوان پست</th><th>کاور مبدأ</th><th>منبع</th></tr></thead><tbody>
 <?php foreach ($bmcr_preview as $bmcr_item) : ?>
 <tr>
@@ -356,6 +396,18 @@ body{font-family:Tahoma,Arial,sans-serif;background:#f5f6fa;color:#1d2433;margin
 </tbody></table>
 <div class="confirm"><label for="bmcr_confirm">برای آپلود عبارت <code>بازگردانی</code> را بنویسید:</label><input id="bmcr_confirm" type="text" name="bmcr_confirm" autocomplete="off" required><button type="submit">ثبت کاور موارد انتخاب‌شده</button></div>
 </form></section>
+<?php endif; ?>
+
+<?php if ($bmcr_remaining_ids) : ?>
+<section class="note">
+<p><strong><?php echo number_format_i18n(count($bmcr_remaining_ids)); ?></strong> مورد دیگر در صف پیش‌نمایش است. برای حفظ زمان پاسخ، هر درخواست فقط ۳ مورد را بررسی می‌کند.</p>
+<form method="post" action="<?php echo esc_url($bmcr_request_uri); ?>">
+<input type="hidden" name="bmcr_action" value="preview"><input type="hidden" name="page" value="<?php echo (int) $bmcr_page; ?>">
+<?php wp_nonce_field('bmcr_restore_missing_covers', 'bmcr_nonce'); ?>
+<?php foreach ($bmcr_remaining_ids as $bmcr_pending_id) : ?><input type="hidden" name="post_ids[]" value="<?php echo (int) $bmcr_pending_id; ?>"><?php endforeach; ?>
+<button type="submit">پیش‌نمایش ۳ مورد بعدی</button>
+</form>
+</section>
 <?php endif; ?>
 
 <?php if (!$bmcr_candidates) : ?>
