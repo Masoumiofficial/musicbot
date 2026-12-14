@@ -313,7 +313,11 @@ $bmcr_per_page = 50;
 $bmcr_total_pages = max(1, (int) ceil(count($bmcr_candidates) / $bmcr_per_page));
 $bmcr_page = min($bmcr_requested_page, $bmcr_total_pages);
 $bmcr_page_candidates = array_slice($bmcr_candidates, ($bmcr_page - 1) * $bmcr_per_page, $bmcr_per_page);
-$bmcr_request_uri = isset($_SERVER['REQUEST_URI']) ? (string) $_SERVER['REQUEST_URI'] : 'cover-repair.php';
+// فرم‌ها را با مسیر همین فایل و روی مبدأ فعلی بفرست؛ REQUEST_URI در بعضی پراکسی‌ها URL نادرست می‌دهد.
+$bmcr_request_uri = isset($_SERVER['SCRIPT_NAME']) ? (string) $_SERVER['SCRIPT_NAME'] : '';
+if ($bmcr_request_uri === '' || $bmcr_request_uri[0] !== '/' || substr($bmcr_request_uri, 0, 2) === '//' || strpos($bmcr_request_uri, '://') !== false || strpos($bmcr_request_uri, "\0") !== false) {
+    $bmcr_request_uri = '/bot/cover-repair.php';
+}
 ?>
 <!doctype html>
 <html lang="fa" dir="rtl">
