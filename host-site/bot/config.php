@@ -274,3 +274,7 @@ $bot_watermark_plate_size    = 13;       // ضلع پلاک مربع، درصد 
 $bot_watermark_plate_radius  = 10;       // گردی گوشه‌ها، درصد ضلع کوچک‌تر پلاک (0 = تیز، 50 = کاملاً گرد)
 $bot_watermark_plate_style   = 'glass';  // 'glass' = شیشه‌ای: کاورِ زیر پلاک تار می‌شود + لبه و درخشش روشن ملایم | 'solid' = پلاک پر و ساده (مثل رادیوجوان)
 $bot_watermark_plate_opacity = 72;       // پُری پلاک، درصد: 100 = کاملاً پر (شیشه‌ای و ساده یکی می‌شوند)، 60–85 = شیشه‌ای خوب؛ حداقل 10. لوگو خودش همیشه پر می‌ماند
+
+
+/* Optional unified-panel overrides: allow-listed, validated JSON; no effect before a value is saved. */
+require_once __DIR__ . '/dashboard-settings.php';
