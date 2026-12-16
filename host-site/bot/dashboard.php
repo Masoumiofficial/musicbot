@@ -4,6 +4,7 @@
  * this page provides a secure, searchable launchpad and an allow-listed settings editor.
  */
 require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/dashboard-settings.php';
 require_once __DIR__ . '/auth.php';
 bm_require_auth('AhangBan Music Studio');
 require_once dirname(__DIR__) . '/wp-load.php';
@@ -208,16 +209,16 @@ $backup_url = 'https://raw.githubusercontent.com/Masoumiofficial/musicbot/2c7fb7
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f6f5fb">
-<title>میز انتشار موسیقی | <?php echo bm_dashboard_h($site_name); ?></title>
+<title>استودیو انتشار آهنگ‌بان | <?php echo bm_dashboard_h($site_name); ?></title>
 <link rel="stylesheet" href="<?php echo esc_url($bot_href('files/dashboard.css')); ?>?v=1.0.0">
 <script defer src="<?php echo esc_url($bot_href('files/dashboard.js')); ?>?v=1.0.0"></script>
 </head>
 <body>
 <div class="app-shell">
     <aside class="sidebar">
-        <a class="brand" href="#top" aria-label="میز انتشار موسیقی">
+        <a class="brand" href="#top" aria-label="استودیو انتشار آهنگ‌بان">
             <span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M20.5 5.2v15.1a5.2 5.2 0 1 1-2.8-4.6V9.1l9-2v10.5a5.2 5.2 0 1 1-2.8-4.6V3.6l-3.4.8Z"/></svg></span>
-            <span class="brand-copy"><strong>میز انتشار</strong><small>MUSIC STUDIO</small></span>
+            <span class="brand-copy"><strong>استودیو آهنگ‌بان</strong><small>MUSIC STUDIO</small></span>
         </a>
         <div class="sidebar-site"><span class="site-dot"></span><span><?php echo bm_dashboard_h($site_name); ?></span><small>پنل خصوصی</small></div>
         <div class="side-label">فضای کار</div>
@@ -372,7 +373,7 @@ $backup_url = 'https://raw.githubusercontent.com/Masoumiofficial/musicbot/2c7fb7
             </div>
         </section>
 
-        <footer class="page-footer"><span>ساخته‌شده برای انتشار دقیق‌تر، نه پیچیده‌تر.</span><span><i></i> محیط خصوصی · احراز هویت ربات</span></footer>
+        <footer class="page-footer"><span>ساخته‌شده برای انتشار دقیق‌تر، نه پیچیده‌تر.</span><span class="page-credit">طراحی و توسعه: <a href="https://etehadwp.com" target="_blank" rel="noopener noreferrer">اتحاد وردپرس</a></span><span><i></i> محیط خصوصی · احراز هویت ربات</span></footer>
     </main>
 </div>
 </body>
