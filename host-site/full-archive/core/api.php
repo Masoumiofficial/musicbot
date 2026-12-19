@@ -36,7 +36,7 @@
  */
 
 // شماره‌ی نسخه‌ی این فایل (index.php آن را از متن فایل می‌خواند؛ باید با bmfa_version() در fullarchive.php یکی باشد)
-define('BMFA_API_VERSION', 8);
+define('BMFA_API_VERSION', 9);
 // وصله‌ی ۱: کنترل مبدأ برای درخواست‌های نوشتنی؛ job_worker با Basic Auth و token صف محافظت می‌شود
 define('BMFA_API_PATCH', 1);
 
@@ -50,13 +50,26 @@ function bmfa_boot() {
         $root    = dirname(__DIR__, 2);
         $docroot = rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\');
         $bot     = is_file($root . '/bot/auth.php') ? $root . '/bot' : $docroot . '/bot';
-        $postsaz = is_dir($root . '/postsaz') ? $root . '/postsaz' : $docroot . '/postsaz';
+        $postsaz_candidates = [$root . '/postsaz'];
+        if ($docroot !== '') {
+            $postsaz_candidates[] = $docroot . '/postsaz';
+        }
+        $postsaz_candidates = array_values(array_unique($postsaz_candidates));
+        $postsaz = $postsaz_candidates[0];
+        $has_postsaz = false;
+        foreach ($postsaz_candidates as $candidate) {
+            if (is_file($candidate . '/engine.php') && is_file($candidate . '/config.php') && is_file($bot . '/media.php')) {
+                $postsaz = $candidate;
+                $has_postsaz = true;
+                break;
+            }
+        }
         $boot    = [
             'root'        => $root,
             'bot'         => $bot,
             'wp_load'     => is_file($root . '/wp-load.php') ? $root . '/wp-load.php' : $docroot . '/wp-load.php',
             'postsaz'     => $postsaz,
-            'has_postsaz' => is_file($postsaz . '/engine.php') && is_file($postsaz . '/config.php') && is_file($bot . '/media.php'),
+            'has_postsaz' => $has_postsaz,
         ];
     }
     return $boot;

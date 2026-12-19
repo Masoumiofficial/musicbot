@@ -12,7 +12,7 @@ if (!defined('ABSPATH')) {
 
 if (!function_exists('bmfa_jobs_table')) {
     function bmfa_jobs_version() {
-        return 8;
+        return 9;
     }
 
     function bmfa_jobs_table() {
@@ -179,6 +179,37 @@ if (!function_exists('bmfa_jobs_table')) {
         return $active > 0;
     }
 
+    /**
+     * فقط یک صف می‌تواند queued/running باشد. صف‌های paused حفظ می‌شوند و مانع ساخت/ادامه‌ی صف دیگر نیستند؛
+     * مگر این‌که worker هنوز قفل صف paused را نگه داشته باشد (توقف امن هنوز در حال پایان آیتم جاری است).
+     * فراخواننده باید قفل سراسری ساخت/ادامه را گرفته باشد.
+     */
+    function bmfa_jobs_exclusive_blocker($except_job_id = 0) {
+        global $wpdb;
+        $table = bmfa_jobs_table();
+        $except_job_id = (int) $except_job_id;
+        $exclude_sql = $except_job_id > 0 ? $wpdb->prepare(' AND id <> %d', $except_job_id) : '';
+
+        $active = $wpdb->get_row("SELECT id, status FROM {$table} WHERE status IN ('queued', 'running'){$exclude_sql} ORDER BY id DESC LIMIT 1");
+        if (!empty($wpdb->last_error)) {
+            return ['id' => 0, 'status' => 'unknown'];
+        }
+        if ($active) {
+            return ['id' => (int) $active->id, 'status' => (string) $active->status];
+        }
+
+        $paused_ids = $wpdb->get_col("SELECT id FROM {$table} WHERE status = 'paused'{$exclude_sql} ORDER BY id DESC");
+        if (!empty($wpdb->last_error)) {
+            return ['id' => 0, 'status' => 'unknown'];
+        }
+        foreach ((array) $paused_ids as $paused_id) {
+            if (bmfa_job_worker_active((int) $paused_id)) {
+                return ['id' => (int) $paused_id, 'status' => 'paused'];
+            }
+        }
+        return null;
+    }
+
     function bmfa_job_row($job_id) {
         global $wpdb;
         return $wpdb->get_row($wpdb->prepare('SELECT * FROM ' . bmfa_jobs_table() . ' WHERE id = %d', (int) $job_id));
@@ -303,9 +334,15 @@ if (!function_exists('bmfa_jobs_table')) {
             return ['ok' => false, 'message' => 'هر صف حداکثر ۲۰۰۰ آیتم می‌پذیرد.'];
         }
 
-        $active_id = (int) $wpdb->get_var("SELECT id FROM " . bmfa_jobs_table() . " WHERE status IN ('queued', 'running', 'paused') ORDER BY id DESC LIMIT 1");
-        if ($active_id > 0) {
-            return ['ok' => false, 'message' => 'یک صف ارسال هنوز فعال یا متوقف‌شده است (صف ' . $active_id . '). از بخش «پردازش‌های پس‌زمینه» آن را پیگیری یا ادامه دهید.'];
+        $blocker = bmfa_jobs_exclusive_blocker();
+        if ($blocker) {
+            if ($blocker['status'] === 'unknown') {
+                return ['ok' => false, 'message' => 'وضعیت صف‌های قبلی از دیتابیس بررسی نشد؛ برای جلوگیری از اجرای هم‌زمان، ساخت صف تازه متوقف شد. چند لحظه بعد دوباره تلاش کنید.'];
+            }
+            if ($blocker['status'] === 'paused') {
+                return ['ok' => false, 'message' => 'توقف امن صف ' . $blocker['id'] . ' هنوز کامل نشده یا آزادشدن worker آن تأیید نشد؛ صف قبلی حفظ شده است. پس از پایان آیتم جاری دوباره صف تازه را ثبت کنید.'];
+            }
+            return ['ok' => false, 'message' => 'صف ' . $blocker['id'] . ' هنوز در حال اجرا یا راه‌اندازی است؛ هم‌زمان فقط یک صف اجرا می‌شود. پس از توقف امن یا پایان آن می‌توانید صف تازه بسازید.'];
         }
 
         $holders = implode(', ', array_fill(0, count($ids), '%d'));
@@ -384,7 +421,7 @@ if (!function_exists('bmfa_jobs_table')) {
         return (string) $got === '1' ? $name : '';
     }
 
-    /** ساخت سریالی و تراکنشی صف؛ فقط یک صفٔ فعال/متوقف‌شده در هر سایت مجاز است. */
+    /** ساخت سریالی و تراکنشی صف؛ فقط یک صف queued/running مجاز است و صف‌های paused حفظ می‌شوند. */
     function bmfa_job_create(array $requested_ids, $same_title = false) {
         $lock = bmfa_jobs_create_lock_acquire();
         if ($lock === '') {
@@ -536,11 +573,14 @@ if (!function_exists('bmfa_jobs_table')) {
                         $out['ok'] = true;
                         $out['message'] = 'آیتم هم‌زمان claim شد؛ نوبت بعدی دوباره بررسی می‌کند.';
                     } else {
-                        $wpdb->update(bmfa_jobs_table(), [
-                            'status'         => 'running',
-                            'current_source' => (int) $item->source_id,
-                            'updated_at'     => $now,
-                        ], ['id' => $job_id], ['%s', '%d', '%s'], ['%d']);
+                        // Preserve a concurrent safe-pause request; otherwise the claim could overwrite
+                        // `paused` with `running` and dispatch another item after the current one.
+                        $wpdb->query($wpdb->prepare(
+                            "UPDATE " . bmfa_jobs_table() . " SET status = CASE WHEN status = 'paused' THEN 'paused' ELSE 'running' END, current_source = %d, updated_at = %s WHERE id = %d",
+                            (int) $item->source_id,
+                            $now,
+                            $job_id
+                        ));
 
                         if (!$archive_row) {
                             $result = bm_send_result('error', 'input', 'آیتم در فهرست پیدا نشد.');
@@ -706,12 +746,15 @@ if (!function_exists('bmfa_jobs_table')) {
             return ['ok' => false, 'message' => 'قفل صف برای ادامه گرفته نشد؛ چند لحظه بعد دوباره تلاش کنید.'];
         }
         try {
-            $other_active = (int) $wpdb->get_var($wpdb->prepare(
-                "SELECT id FROM " . bmfa_jobs_table() . " WHERE id <> %d AND status IN ('queued', 'running', 'paused') ORDER BY id DESC LIMIT 1",
-                $job_id
-            ));
-            if ($other_active > 0) {
-                return ['ok' => false, 'message' => 'صف ' . $other_active . ' هنوز فعال یا متوقف است؛ هم‌زمان فقط یک صف قابل ادامه است.'];
+            $blocker = bmfa_jobs_exclusive_blocker($job_id);
+            if ($blocker) {
+                if ($blocker['status'] === 'unknown') {
+                    return ['ok' => false, 'message' => 'وضعیت صف‌های دیگر از دیتابیس بررسی نشد؛ برای جلوگیری از اجرای هم‌زمان، ادامه‌ی صف متوقف شد. چند لحظه بعد دوباره تلاش کنید.'];
+                }
+                if ($blocker['status'] === 'paused') {
+                    return ['ok' => false, 'message' => 'توقف امن صف ' . $blocker['id'] . ' هنوز کامل نشده یا آزادشدن worker آن تأیید نشد؛ پس از پایان آیتم جاری دوباره تلاش کنید.'];
+                }
+                return ['ok' => false, 'message' => 'صف ' . $blocker['id'] . ' هنوز در حال اجرا یا راه‌اندازی است؛ ابتدا بگذارید کامل شود یا آن را امن متوقف کنید. صف‌های متوقف‌شده‌ی دیگر حفظ می‌شوند و بعداً قابل ادامه‌اند.'];
             }
             return bmfa_job_resume_unlocked($job_id, $retry_failed);
         } finally {
@@ -745,7 +788,7 @@ if (!function_exists('bmfa_jobs_table')) {
             }
         }
         $status = (string) $job->status;
-        $can_resume = ($status === 'paused' && (!$worker_active || $counts['processing'] === 0))
+        $can_resume = ($status === 'paused' && !$worker_active)
             || $status === 'failed'
             || (($status === 'complete') && $counts['failed'] > 0)
             || (in_array($status, ['queued', 'running'], true) && !$worker_active);
@@ -946,7 +989,13 @@ if (!function_exists('bmfa_jobs_table')) {
     function bmfa_jobs_recent($limit = 20, $nudge = true) {
         global $wpdb;
         $limit = max(1, min(50, (int) $limit));
-        $ids = (array) $wpdb->get_col($wpdb->prepare('SELECT id FROM ' . bmfa_jobs_table() . ' ORDER BY id DESC LIMIT %d', $limit));
+        $recent_ids = (array) $wpdb->get_col($wpdb->prepare('SELECT id FROM ' . bmfa_jobs_table() . ' ORDER BY id DESC LIMIT %d', $limit));
+        $open_ids = (array) $wpdb->get_col(
+            "SELECT id FROM " . bmfa_jobs_table() . " WHERE status IN ('queued', 'running', 'paused') ORDER BY id DESC"
+        );
+        // Keep every unfinished/paused queue visible so an older paused queue can still be resumed later.
+        $ids = array_values(array_unique(array_map('intval', array_merge($open_ids, $recent_ids))));
+        rsort($ids, SORT_NUMERIC);
         $jobs = [];
         foreach ($ids as $id) {
             $row = bmfa_job_row((int) $id);

@@ -22,7 +22,7 @@ if (!function_exists('bmfa_table')) {
      * (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شوند، به‌جای خطای گنگ «action ناشناخته» پیام روشن داده می‌شود)
      */
 function bmfa_version() {
-        return 8;
+        return 9;
     }
 
     function bmfa_table() {

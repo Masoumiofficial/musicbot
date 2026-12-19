@@ -46,7 +46,7 @@ require_once $bm_wp_load;
 require_once __DIR__ . '/core/fullarchive.php';
 
 /* ---- هم‌نسخه بودن فایل‌های پوشه‌ی core (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شده باشند) ---- */
-$bmfa_expect     = 8; // باید با نسخه‌های core/fullarchive.php، core/jobs.php، core/api.php و assets/app.js یکی باشد
+$bmfa_expect     = 9; // باید با نسخه‌های core/fullarchive.php، core/jobs.php، core/api.php و assets/app.js یکی باشد
 $bmfa_asset_version = $bmfa_expect . '.1'; // نسخه‌ی cache برای رابط صف و دارایی‌های سازگار
 $bmfa_lib_ver    = function_exists('bmfa_version') ? (int) bmfa_version() : 1;
 $bmfa_api_file   = __DIR__ . '/core/api.php';
@@ -82,7 +82,17 @@ if ($bmfa_app_ver < $bmfa_expect) {
     $bmfa_core_stale[] = $bmfa_app_ver === 0 ? 'assets/app.js (پیدا نشد!)' : 'assets/app.js (نسخه ' . $bmfa_app_ver . ')';
 }
 
-$bmfa_postsaz = is_file(dirname(__DIR__) . '/postsaz/engine.php') && is_file(dirname(__DIR__) . '/postsaz/config.php') && is_file($bm_bot_dir . '/media.php');
+$bmfa_postsaz = false;
+$bmfa_postsaz_dirs = [dirname(__DIR__) . '/postsaz'];
+if ($bm_docroot !== '') {
+    $bmfa_postsaz_dirs[] = $bm_docroot . '/postsaz';
+}
+foreach (array_unique($bmfa_postsaz_dirs) as $bmfa_postsaz_dir) {
+    if (is_file($bmfa_postsaz_dir . '/engine.php') && is_file($bmfa_postsaz_dir . '/config.php') && is_file($bm_bot_dir . '/media.php')) {
+        $bmfa_postsaz = true;
+        break;
+    }
+}
 $bmfa_mu_worker_file = (defined('WPMU_PLUGIN_DIR') ? WPMU_PLUGIN_DIR : dirname(__DIR__) . '/wp-content/mu-plugins') . '/bmfa-fullarchive-worker.php';
 $bmfa_mu_worker_ready = is_file($bmfa_mu_worker_file);
 $bmfa_ready   = bmfa_install();
@@ -169,7 +179,7 @@ window.bmfaConfig = <?php echo wp_json_encode([
     <?php if (!$bmfa_postsaz) : ?>
     <div class="info-card warn-card">
         <span class="info-dot amber"></span>
-        <div><strong>موتور پست‌ساز پیدا نشد</strong><small>پوشه‌ی postsaz (و bot/media.php) کنار این پوشه نیست؛ فقط تک‌آهنگ‌ها (مسیر ربات) ارسال می‌شوند و موزیک ویدیو / آلبوم / پادکست / ریمیکس با خطای «setup» رد می‌شوند.</small></div>
+        <div><strong>موتور پست‌ساز پیدا نشد</strong><small>پوشه‌ی کامل postsaz (config.php و engine.php) یا bot/media.php پیدا نشد؛ فقط تک‌آهنگ‌ها (مسیر ربات) ارسال می‌شوند و موزیک ویدیو / آلبوم / پادکست / ریمیکس / مداحی با خطای «setup» رد می‌شوند.</small></div>
     </div>
     <?php endif; ?>
     <?php if (!$bmfa_mu_worker_ready) : ?>
@@ -226,7 +236,7 @@ window.bmfaConfig = <?php echo wp_json_encode([
             <div>
                 <span class="panel-kicker">BACKGROUND QUEUE</span>
                 <h2>پردازش‌های پس‌زمینه</h2>
-                <p>صف‌ها روی سرور ذخیره می‌شوند؛ بستن تب یا قطع اینترنت ارسال را متوقف نمی‌کند. فهرست آهنگ‌های منتظر را ببینید، صف را امن متوقف/ادامه دهید و در صورت نیاز آهنگ مشخصی را از صف کنار بگذارید.</p>
+                <p>صف‌ها روی سرور ذخیره می‌شوند؛ بستن تب یا قطع اینترنت ارسال را متوقف نمی‌کند. فهرست آهنگ‌های منتظر را ببینید، صف را امن متوقف/ادامه دهید و در صورت نیاز آهنگ مشخصی را از صف کنار بگذارید. پس از پایان توقف امن می‌توانید صف تازه بسازید؛ صف قبلی حفظ می‌شود و بعداً قابل ادامه است، اما هم‌زمان فقط یک صف اجرا می‌شود.</p>
             </div>
             <button type="button" class="queue-refresh" id="refreshJobs">⟳ تازه‌سازی صف‌ها</button>
         </div>

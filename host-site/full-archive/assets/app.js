@@ -5,7 +5,7 @@
  *  - ارسال تکی، انتخاب‌شده‌ها، ناموفق‌ها و «همه‌ی ارسال‌نشده‌های فیلتر جاری» با پنجره‌ی پیشرفت
  *  - بررسی یک آیتم (probe) و خواندن فهرست‌های یک هنرمند از مبدأ (enrich)
  */
-// BMFA_APP_VERSION 8 — شماره‌ی نسخه‌ی این فایل؛ core/api.php آن را از متن فایل می‌خواند (باید با BMFA_API_VERSION یکی باشد)
+// BMFA_APP_VERSION 9 — شماره‌ی نسخه‌ی این فایل؛ core/api.php آن را از متن فایل می‌خواند (باید با BMFA_API_VERSION یکی باشد)
 (function ($) {
     "use strict";
 
@@ -562,7 +562,7 @@
         if (job.status === "queued" || job.status === "running") {
             actions += '<button type="button" class="job-action danger job-pause" data-job="' + jobId + '">توقف امن</button>';
         }
-        if (job.can_resume) {
+        if (job.can_resume && !hasActiveQueue(jobId)) {
             const retry = job.status === "complete" && job.failed > 0;
             actions += '<button type="button" class="job-action primary job-resume" data-job="' + jobId + '" data-retry="' + (retry ? "1" : "0") + '">' + (retry ? "تلاش دوباره‌ی خطاها" : (job.status === "running" || job.status === "queued" ? "بازیابی worker" : "ادامه‌ی صف")) + '</button>';
         }
@@ -578,9 +578,13 @@
             '<div class="job-details"><span><b>' + fa(job.ok) + '</b> ثبت‌شده</span><span><b>' + fa(job.exists) + '</b> تکراری</span><span><b>' + fa(job.skipped) + '</b> ردشده</span><span><b>' + fa(job.failed) + '</b> ناموفق</span><span><b>' + fa(job.warnings) + '</b> هشدار</span><span>آخرین به‌روزرسانی: ' + esc(job.updated_at || "—") + '</span></div>' +
             current + error + '<div class="job-actions">' + actions + '</div><div class="job-queue-panel" id="job-queue-' + jobId + '"' + (view.open ? '' : ' hidden') + '>' + (view.open ? jobQueuePanelHtml(job, view) : '') + '</div></article>';
     }
-    function hasActiveQueue() {
+    function queueBlocksNewJobs(job) {
+        return !!job && (job.status === "queued" || job.status === "running"
+            || (job.status === "paused" && !!job.worker_active));
+    }
+    function hasActiveQueue(exceptId) {
         return Object.keys(state.jobs).some(function (id) {
-            return state.jobs[id].status === "queued" || state.jobs[id].status === "running" || state.jobs[id].status === "paused";
+            return (exceptId === undefined || String(id) !== String(exceptId)) && queueBlocksNewJobs(state.jobs[id]);
         });
     }
     function renderJobs(jobs) {
@@ -626,8 +630,10 @@
         const active = job.status === "queued" || job.status === "running";
         state.bulkRunning = active;
         if (job.status === "paused") {
-            $("#bulkStatus").text(job.worker_active && job.processing > 0
-                ? "درخواست توقف ثبت شد؛ آیتم جاری در حال پایان است و پس از آن صف متوقف می‌شود."
+            $("#bulkStatus").text(job.worker_active
+                ? (job.processing > 0
+                    ? "درخواست توقف ثبت شد؛ آیتم جاری در حال پایان است و پس از آن صف متوقف می‌شود."
+                    : "توقف امن در حال نهایی‌شدن است؛ پس از آزادشدن worker می‌توانید صف تازه بسازید.")
                 : ("صف متوقف شد؛ " + fa(job.done) + ' از ' + fa(job.total) + ' مورد تکمیل شده است. می‌توانید بعداً ادامه دهید.'));
         } else if (job.status === "complete") {
             $("#bulkStatus").text("پردازش سمت سرور کامل شد." + (job.failed ? ' ' + fa(job.failed) + ' مورد ناموفق ماند.' : "") + (job.last_error ? " " + job.last_error : ""));
@@ -640,7 +646,7 @@
         }
         $("#bulkStop").prop("hidden", !active).prop("disabled", false).text("توقف بعد از آیتم جاری");
         $("#bulkFinish").prop("hidden", active);
-        const canResume = !!job.can_resume;
+        const canResume = !!job.can_resume && !hasActiveQueue(job.id);
         $("#bulkResume").prop("hidden", !canResume).text(job.status === "complete" && job.failed ? "تلاش دوباره‌ی خطاها" : "ادامه‌ی صف").attr("data-retry", job.status === "complete" && job.failed ? "1" : "0");
         if (job.status === "complete" || job.status === "paused" || job.status === "failed") {
             state.bulkRunning = false;
@@ -667,7 +673,7 @@
                 updateBulkFromJob(res.job);
                 renderBulkIssues(res.issues || [], res.issues_total, res.issues_truncated);
                 const settled = res.job.status === "complete" || res.job.status === "failed"
-                    || (res.job.status === "paused" && (!res.job.processing || !res.job.worker_active));
+                    || (res.job.status === "paused" && !res.job.worker_active);
                 if (settled) {
                     clearInterval(state.jobPollTimer);
                     state.jobPollTimer = null;
@@ -684,7 +690,7 @@
     async function runBulk(ids, what) {
         const total = ids.length;
         if (!total) { alert("مطلبی برای ارسال نیست."); return; }
-        if (state.bulkRunning || state.busy || hasActiveQueue()) { alert("یک صف ارسال باز یا ارسال تکی در همین صفحه وجود دارد؛ ابتدا همان را کامل کنید یا متوقف/ادامه دهید."); return; }
+        if (state.bulkRunning || state.busy || hasActiveQueue()) { alert("یک صف در حال اجرا یا هنوز در حال توقف امن است، یا ارسال تکی در این صفحه انجام می‌شود؛ ابتدا بگذارید صف به توقف امن کامل برسد یا ارسال تمام شود. صف‌های متوقف‌شده‌ی آماده حفظ می‌شوند و مانع ساخت صف تازه نیستند."); return; }
         if (!confirm("تعداد " + total + " " + what + " در صف پایدار سرور ثبت می‌شود. پس از شروع می‌توانید تب را ببندید یا اینترنت را قطع کنید؛ پردازش و پیشرفت از داخل پنل قابل پیگیری و بازیابی است. ادامه می‌دهید؟")) return;
         openBulk(total);
         const res = await api("job_start", {ids: ids, same_title: 0}, "POST", 60000);
