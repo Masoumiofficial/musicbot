@@ -456,6 +456,9 @@ foreach ($auto_media as $kind => $media) {
     $media_all[$kind]   = $all;
     $media_items[$kind] = array_slice($all, 0, $max_media_items, true);
     echo '<p>' . esc_html($media['list']) . ': ' . esc_html($media['url']) . ' (' . count($all) . ' آیتم؛ ' . count($media_items[$kind]) . ' آیتم اول بررسی می‌شود)</p>';
+    foreach ((array) ($listing['warnings'] ?? []) as $warning) {
+        echo '<p>هشدار فهرست ' . esc_html($media['list']) . ': ' . esc_html($warning) . '</p>';
+    }
 }
 if (!empty($media_off)) {
     $off_lines = [];

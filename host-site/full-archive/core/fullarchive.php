@@ -21,8 +21,8 @@ if (!function_exists('bmfa_table')) {
      * شماره‌ی نسخه‌ی این کتابخانه — index.php و api.php با آن می‌فهمند فایل‌های پوشه‌ی core هم‌نسخه‌اند یا یکی قدیمی مانده
      * (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شوند، به‌جای خطای گنگ «action ناشناخته» پیام روشن داده می‌شود)
      */
-    function bmfa_version() {
-        return 5;
+function bmfa_version() {
+        return 7;
     }
 
     function bmfa_table() {
@@ -828,41 +828,76 @@ if (!function_exists('bmfa_table')) {
      */
     function bmfa_sync_status(array $rows) {
         global $wpdb;
-        $check = [];
+        $urls = [];
+        $indexes = [];
         foreach ($rows as $i => $row) {
             if ((string) $row->status === '' && (string) $row->url !== '') {
+                $urls[] = (string) $row->url;
+                $indexes[$i] = true;
+            }
+        }
+        if (empty($urls)) {
+            return $rows;
+        }
+
+        $matches = [];
+        $post_statuses = [];
+        if (function_exists('bm_source_post_ids_by_urls') && function_exists('bm_source_identity')) {
+            // کلید canonical هم پست‌های جدید را می‌گیرد و هم URLهای قدیمی با میزبان/اسلاگ متفاوت را.
+            $matches = bm_source_post_ids_by_urls($urls);
+            $post_ids = array_values(array_unique(array_map('intval', array_values($matches))));
+            if ($post_ids) {
+                $holders = implode(', ', array_fill(0, count($post_ids), '%d'));
+                foreach ((array) $wpdb->get_results($wpdb->prepare(
+                    "SELECT ID, post_status FROM {$wpdb->posts} WHERE ID IN ({$holders}) AND post_type = 'post' AND post_status IN ('publish', 'draft', 'pending', 'future')",
+                    $post_ids
+                )) as $post) {
+                    $post_statuses[(int) $post->ID] = (string) $post->post_status;
+                }
+            }
+        } else {
+            // سازگاری اگر این کتابخانه به‌تنهایی در محیط قدیمی بارگذاری شود.
+            $check = [];
+            foreach ($rows as $i => $row) {
+                if (!isset($indexes[$i])) {
+                    continue;
+                }
                 $check[(string) $row->url] = $i;
                 $check[esc_url_raw((string) $row->url)] = $i;
             }
+            $legacy_urls = array_keys($check);
+            $holders = implode(', ', array_fill(0, count($legacy_urls), '%s'));
+            foreach ((array) $wpdb->get_results($wpdb->prepare(
+                "SELECT m.post_id, m.meta_value, p.post_status FROM {$wpdb->postmeta} m
+                 INNER JOIN {$wpdb->posts} p ON p.ID = m.post_id
+                 WHERE m.meta_key = '_bm_source_url' AND m.meta_value IN ({$holders})
+                 AND p.post_type = 'post' AND p.post_status IN ('publish', 'draft', 'pending', 'future')
+                 ORDER BY m.post_id ASC",
+                $legacy_urls
+            )) as $hit) {
+                $matches[(string) $hit->meta_value] = (int) $hit->post_id;
+                $post_statuses[(int) $hit->post_id] = (string) $hit->post_status;
+            }
         }
-        if (empty($check)) {
-            return $rows;
-        }
-        $urls    = array_keys($check);
-        $holders = implode(', ', array_fill(0, count($urls), '%s'));
-        $found   = $wpdb->get_results($wpdb->prepare(
-            "SELECT m.post_id, m.meta_value, p.post_status FROM {$wpdb->postmeta} m
-             INNER JOIN {$wpdb->posts} p ON p.ID = m.post_id
-             WHERE m.meta_key = '_bm_source_url' AND m.meta_value IN ({$holders})
-             AND p.post_type = 'post' AND p.post_status IN ('publish', 'draft', 'pending', 'future')
-             ORDER BY m.post_id ASC",
-            $urls
-        ));
+
         $t = bmfa_table();
-        foreach ((array) $found as $hit) {
-            $key = (string) $hit->meta_value;
-            if (!isset($check[$key])) {
+        foreach ($rows as $i => $row) {
+            if (!isset($indexes[$i]) || (string) $row->status !== '') {
                 continue;
             }
-            $i   = $check[$key];
-            $row = $rows[$i];
-            if ((string) $row->status !== '') {
+            $identity = function_exists('bm_source_identity') ? bm_source_identity((string) $row->url) : (string) $row->url;
+            $post_id = isset($matches[$identity]) ? (int) $matches[$identity] : 0;
+            if (!$post_id && !function_exists('bm_source_identity')) {
+                $post_id = isset($matches[(string) $row->url]) ? (int) $matches[(string) $row->url] : 0;
+            }
+            if (!$post_id || !isset($post_statuses[$post_id])) {
                 continue;
             }
-            $note = 'همین لینک قبلاً در سایت ثبت شده (پست ' . (int) $hit->post_id . ($hit->post_status !== 'publish' ? ' — ' . $hit->post_status : '') . ')';
-            $wpdb->update($t, ['status' => 'exists', 'post_id' => (int) $hit->post_id, 'note' => $note, 'sent_at' => current_time('mysql')], ['source_id' => (int) $row->source_id], ['%s', '%d', '%s', '%s'], ['%d']);
+            $post_status = $post_statuses[$post_id];
+            $note = 'همین لینک قبلاً در سایت ثبت شده (پست ' . $post_id . ($post_status !== 'publish' ? ' — ' . $post_status : '') . ')';
+            $wpdb->update($t, ['status' => 'exists', 'post_id' => $post_id, 'note' => $note, 'sent_at' => current_time('mysql')], ['source_id' => (int) $row->source_id], ['%s', '%d', '%s', '%s'], ['%d']);
             $rows[$i]->status  = 'exists';
-            $rows[$i]->post_id = (int) $hit->post_id;
+            $rows[$i]->post_id = $post_id;
             $rows[$i]->note    = $note;
         }
         return $rows;
@@ -964,6 +999,116 @@ if (!function_exists('bmfa_table')) {
         return $out;
     }
 
+    /** آدرس پایه‌ی آرشیو مذهبی: فقط دامنه و مسیر ثابت MyBia2Music پذیرفته می‌شود. */
+    function bmfa_madahi_source_url() {
+        $url   = isset($GLOBALS['bot_source_madahi_url']) && is_string($GLOBALS['bot_source_madahi_url'])
+            ? trim($GLOBALS['bot_source_madahi_url'])
+            : 'https://www.mybia2music.com/genre/religious';
+        $parts = parse_url($url);
+        $host  = strtolower((string) ($parts['host'] ?? ''));
+        $path  = rtrim((string) ($parts['path'] ?? ''), '/');
+        if (!in_array($host, ['mybia2music.com', 'www.mybia2music.com'], true) || $path !== '/genre/religious') {
+            return '';
+        }
+        return 'https://' . $host . '/genre/religious';
+    }
+
+    /**
+     * خواندن و ثبت یک صفحه از آرشیو /genre/religious؛ فراخوانی دوباره امن است و وضعیت ارسال قبلی را عوض نمی‌کند.
+     * خروجی: ['ok', 'error', 'done', 'page', 'count', 'new', 'updated', 'signature'].
+     */
+    function bmfa_madahi_page_step($page) {
+        global $wpdb;
+        $page = max(1, min(250, (int) $page));
+        $out  = ['ok' => false, 'error' => '', 'done' => false, 'page' => $page, 'count' => 0, 'new' => 0, 'updated' => 0, 'signature' => ''];
+        $base = bmfa_madahi_source_url();
+        if ($base === '') {
+            $out['error'] = 'آدرس آرشیو religious باید روی mybia2music.com/genre/religious باشد.';
+            return $out;
+        }
+        $url = $page === 1 ? $base : bm_source_listing_page_url($base, $page);
+        if ($url === '') {
+            $out['error'] = 'ساخت آدرس صفحه‌ی آرشیو ناموفق بود.';
+            return $out;
+        }
+        $read = bm_source_listing_items($url, 5000, 1);
+        if ($read['error'] !== '') {
+            if ($page > 1 && (strpos($read['error'], 'HTTP 404') !== false || strpos($read['error'], 'HTTP 410') !== false)) {
+                $out['ok']   = true;
+                $out['done'] = true;
+                return $out;
+            }
+            $out['error'] = 'صفحه‌ی ' . $page . ': ' . $read['error'];
+            return $out;
+        }
+        if (empty($read['items'])) {
+            if ($page > 1) {
+                $out['ok']   = true;
+                $out['done'] = true;
+                return $out;
+            }
+            $out['error'] = 'در صفحه‌ی اول آیتمی پیدا نشد؛ ساختار آرشیو عوض شده است؟';
+            return $out;
+        }
+
+        $table = bmfa_table();
+        $set   = bmfa_artist_set();
+        $before = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table}");
+        $values = [];
+        $args   = [];
+        $ids    = [];
+        $valid  = 0;
+        foreach ($read['items'] as $item_url => $item) {
+            $item_parts = parse_url((string) $item_url);
+            $item_host  = strtolower((string) ($item_parts['host'] ?? ''));
+            $item_path  = (string) ($item_parts['path'] ?? '');
+            if (!in_array(strtolower((string) ($item_parts['scheme'] ?? '')), ['http', 'https'], true)
+                || !in_array($item_host, ['mybia2music.com', 'www.mybia2music.com'], true)
+                || !preg_match('#^/\d{4,}/[^/?\#]+/?$#', $item_path)) {
+                continue;
+            }
+            // لینک‌های صفحه‌ی فهرست را به شکل یکنواخت و بدون query/hash ذخیره می‌کنیم.
+            $item_url = 'https://www.mybia2music.com' . rtrim($item_path, '/');
+            $key = bmfa_post_key($item_url);
+            if (!$key || (int) $key['id'] < 1 || strlen($key['slug']) > 300 || isset($ids[$key['id']])) {
+                continue;
+            }
+            $ids[$key['id']] = true;
+            $artist = bmfa_norm((string) ($item['artist'] ?? ''));
+            $song   = bmfa_norm((string) ($item['song'] ?? ''));
+            $image  = substr((string) ($item['image'] ?? ''), 0, 500);
+            $artist_slug = bmfa_match_artist($key['slug'], $set);
+            $values[] = "(%d, %s, %s, %s, 'madahi', 1, %s, %s, %s, NULL, %s)";
+            array_push($args, $key['id'], substr((string) $item_url, 0, 500), $key['slug'], $artist_slug !== '' ? $artist_slug : '-', mb_substr($artist, 0, 190), mb_substr($song, 0, 300), $image, 'genre:religious');
+            $valid++;
+        }
+        if (empty($values)) {
+            $out['error'] = 'از صفحه‌ی ' . $page . ' لینک پست معتبر استخراج نشد.';
+            return $out;
+        }
+        $wpdb->query($wpdb->prepare(
+            "INSERT INTO {$table} (source_id, url, slug, artist_slug, kind, sure, artist, song, image, lastmod, sitemap) VALUES " . implode(', ', $values)
+            . " ON DUPLICATE KEY UPDATE url = VALUES(url), slug = VALUES(slug),"
+            . " artist_slug = IF(VALUES(artist_slug) = '-', artist_slug, VALUES(artist_slug)),"
+            . " kind = 'madahi', sure = 1,"
+            . " artist = IF(VALUES(artist) = '', artist, VALUES(artist)),"
+            . " song = IF(VALUES(song) = '', song, VALUES(song)),"
+            . " image = IF(VALUES(image) = '', image, VALUES(image)), sitemap = 'genre:religious'",
+            $args
+        ));
+        if (!empty($wpdb->last_error)) {
+            $out['error'] = 'ذخیره‌ی صفحه‌ی ' . $page . ' در جدول فول آرشیو ناموفق بود: ' . $wpdb->last_error;
+            return $out;
+        }
+        $after            = (int) $wpdb->get_var("SELECT COUNT(*) FROM {$table}");
+        $out['ok']        = true;
+        $out['count']     = $valid;
+        $out['new']       = max(0, $after - $before);
+        $out['updated']   = max(0, $valid - $out['new']);
+        $out['signature'] = sha1(implode(',', array_keys($ids)));
+        return $out;
+    }
+
     /**
      * خواندن پنج فهرست هنرمند (آهنگ‌ها، ویدیوها، آلبوم‌ها، پادکست‌ها، ریمیکس‌ها) و ثبت نام فارسی خواننده/اثر و نوع قطعی روی ردیف‌های او
      * (ردیفی که در نقشه‌ی سایت نبود اضافه می‌شود). خروجی: ['ok', 'artist' => نام فارسی, 'types' => [type => تعداد], 'errors' => [...], 'updated', 'added']
@@ -988,6 +1133,11 @@ if (!function_exists('bmfa_table')) {
                 continue;
             }
             $out['types'][$type] = count($read['items']);
+            if (!empty($read['warnings'])) {
+                foreach ($read['warnings'] as $warning) {
+                    $out['errors'][] = bmfa_kinds()[$type] . ': ' . $warning;
+                }
+            }
             foreach ($read['items'] as $item_url => $item) {
                 $key = bmfa_post_key($item_url);
                 if (!$key) {

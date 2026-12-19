@@ -25,6 +25,213 @@ function bm_source_user_agent() {
 }
 
 /**
+ * شناسه‌ی پایدار یک لینک مبدأ برای جلوگیری از تکرار بین auto، ارسال دستی، آرشیو و پست‌ساز.
+ * آدرس‌های /{id}/{slug} با شناسه‌ی عددی یکسان، حتی با www، http/https، اسلاگ متفاوت یا query، یک اثر حساب می‌شوند.
+ * برای سایر URLها فقط میزبان/مسیر و پارامترهای غیررهگیری نرمال می‌شوند؛ عنوان‌های یکسانِ منابع متفاوت همچنان طبق
+ * گزینه‌ی same_title فعلی مدیریت می‌شوند و این تابع آن رفتار را تغییر نمی‌دهد.
+ */
+if (!function_exists('bm_source_identity')) {
+    function bm_source_identity($url) {
+        $url = trim(html_entity_decode((string) $url, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+        if (strpos($url, '//') === 0) {
+            $url = 'https:' . $url;
+        }
+        if (!preg_match('#^https?://#i', $url)) {
+            return '';
+        }
+        $parts = @parse_url($url);
+        if (!is_array($parts) || empty($parts['host'])) {
+            return '';
+        }
+
+        $host = strtolower(rtrim((string) $parts['host'], '.'));
+        $host = preg_replace('/^www\./i', '', $host);
+        $port = isset($parts['port']) ? (int) $parts['port'] : 0;
+        $scheme = strtolower((string) (isset($parts['scheme']) ? $parts['scheme'] : 'https'));
+        if (($scheme === 'http' && $port === 80) || ($scheme === 'https' && $port === 443)) {
+            $port = 0;
+        }
+        $authority = $host . ($port > 0 ? ':' . $port : '');
+        $path = isset($parts['path']) ? rawurldecode((string) $parts['path']) : '/';
+        $path = preg_replace('#/+#', '/', $path);
+        if (!is_string($path) || $path === '') {
+            $path = '/';
+        }
+
+        // سایت مبدأ از شناسه‌ی عددی در مسیر پست استفاده می‌کند؛ اسلاگ/دامنه‌ی www/پارامترها شناسه را عوض نمی‌کنند.
+        if (preg_match('#^/(\d{4,})(?:/[^/]+)?/?$#u', $path, $match)) {
+            return $authority . '|post:' . $match[1];
+        }
+
+        $path = $path === '/' ? '/' : rtrim($path, '/');
+        $query = [];
+        if (!empty($parts['query'])) {
+            parse_str((string) $parts['query'], $query);
+            foreach (array_keys($query) as $key) {
+                if (preg_match('/^(?:utm_.+|fbclid|gclid|yclid|ref|referrer)$/i', (string) $key)) {
+                    unset($query[$key]);
+                }
+            }
+            ksort($query);
+        }
+        $query_string = $query ? http_build_query($query, '', '&', PHP_QUERY_RFC3986) : '';
+        return $authority . $path . ($query_string !== '' ? '?' . $query_string : '');
+    }
+}
+
+/**
+ * گرفتن قفل سراسری دیتابیس روی یک منبع؛ GET_LOCK بین درخواست‌های مستقل WordPress مشترک است و با مرگ پروسه آزاد می‌شود.
+ * در صورت نبودن قفل یا اشغال‌بودن آن، caller باید ارسال را متوقف کند (هرگز بدون قفل ادامه ندهد).
+ */
+if (!function_exists('bm_source_lock_name')) {
+    function bm_source_lock_name($identity) {
+        global $wpdb;
+        $scope = (string) (isset($wpdb->dbname) ? $wpdb->dbname : '') . '|'
+            . (string) (isset($wpdb->prefix) ? $wpdb->prefix : '') . '|' . (string) $identity;
+        return 'bm_src_' . substr(hash('sha256', $scope), 0, 56); // سقف نام قفل در MySQL/MariaDB: 64 بایت
+    }
+
+    function bm_source_lock_hold($url, $timeout = 10) {
+        global $wpdb;
+        $identity = bm_source_identity($url);
+        if ($identity === '') {
+            return false;
+        }
+        $lock = bm_source_lock_name($identity);
+        if (!empty($GLOBALS['bm_source_locks'][$lock])) {
+            return true;
+        }
+        $timeout = max(0, min(30, (int) $timeout));
+        $got = $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, %d)', $lock, $timeout));
+        if ((string) $got !== '1') {
+            return false;
+        }
+        if (!isset($GLOBALS['bm_source_locks']) || !is_array($GLOBALS['bm_source_locks'])) {
+            $GLOBALS['bm_source_locks'] = [];
+        }
+        $GLOBALS['bm_source_locks'][$lock] = true;
+        if (empty($GLOBALS['bm_source_locks_shutdown_registered'])) {
+            $GLOBALS['bm_source_locks_shutdown_registered'] = true;
+            register_shutdown_function('bm_source_lock_release_all');
+        }
+        return true;
+    }
+
+    function bm_source_lock_release_all() {
+        global $wpdb;
+        foreach ((array) ($GLOBALS['bm_source_locks'] ?? []) as $lock => $held) {
+            if ($held) {
+                $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', (string) $lock));
+            }
+        }
+        $GLOBALS['bm_source_locks'] = [];
+    }
+}
+
+/**
+ * پیدا کردن پست‌های ساخته‌شده از چند URL مبدأ با کلید canonical، و نیز تطبیق پست‌های قدیمی که فقط _bm_source_url دارند.
+ * خروجی: [شناسه‌ی منبع نرمال‌شده => ID پست]؛ برای فهرست آرشیو یک پرس‌وجو است تا بررسی صفحه‌ای کند نشود.
+ */
+if (!function_exists('bm_source_post_ids_by_urls')) {
+    function bm_source_post_ids_by_urls(array $urls) {
+        global $wpdb;
+        $targets = [];
+        $keys = [];
+        $raw_urls = [];
+        $post_ids = [];
+
+        foreach ($urls as $url) {
+            $url = trim((string) $url);
+            $identity = bm_source_identity($url);
+            if ($identity === '') {
+                continue;
+            }
+            $targets[$identity] = true;
+            $keys[$identity] = true;
+            $raw_urls[$url] = true;
+            if (function_exists('esc_url_raw')) {
+                $raw_urls[esc_url_raw($url)] = true;
+            }
+
+            $parts = @parse_url($url);
+            if (is_array($parts) && !empty($parts['host'])) {
+                $host = strtolower(rtrim((string) $parts['host'], '.'));
+                $host = preg_replace('/^www\./i', '', $host);
+                $port = isset($parts['port']) ? (int) $parts['port'] : 0;
+                $scheme = strtolower((string) (isset($parts['scheme']) ? $parts['scheme'] : 'https'));
+                if (($scheme === 'http' && $port === 80) || ($scheme === 'https' && $port === 443)) {
+                    $port = 0;
+                }
+                $authority = $host . ($port > 0 ? ':' . $port : '');
+                $path = isset($parts['path']) ? (string) $parts['path'] : '/';
+                $path = $path === '' ? '/' : $path;
+                $path_variants = [$path, rtrim($path, '/')];
+                if ($path !== '/') {
+                    $path_variants[] = rtrim($path, '/') . '/';
+                }
+                foreach (array_unique($path_variants) as $path_variant) {
+                    $raw_urls['http://' . $authority . $path_variant] = true;
+                    $raw_urls['https://' . $authority . $path_variant] = true;
+                    $raw_urls['http://www.' . $authority . $path_variant] = true;
+                    $raw_urls['https://www.' . $authority . $path_variant] = true;
+                }
+            }
+            if (preg_match('/\|post:(\d+)$/', $identity, $id_match)) {
+                $post_ids[$id_match[1]] = true;
+            }
+        }
+
+        if (!$targets) {
+            return [];
+        }
+
+        $groups = [];
+        $args = [];
+        $key_values = array_keys($keys);
+        if ($key_values) {
+            $groups[] = "(m.meta_key = '_bm_source_key' AND m.meta_value IN (" . implode(', ', array_fill(0, count($key_values), '%s')) . '))';
+            $args = array_merge($args, $key_values);
+        }
+        $raw_values = array_values(array_filter(array_keys($raw_urls), 'strlen'));
+        if ($raw_values) {
+            $groups[] = "(m.meta_key = '_bm_source_url' AND m.meta_value IN (" . implode(', ', array_fill(0, count($raw_values), '%s')) . '))';
+            $args = array_merge($args, $raw_values);
+        }
+        if ($post_ids) {
+            $id_ors = [];
+            foreach (array_keys($post_ids) as $id) {
+                $id_ors[] = 'm.meta_value LIKE %s';
+                $args[] = '%/' . $id . '/%';
+                $id_ors[] = 'm.meta_value LIKE %s';
+                $args[] = '%/' . $id . '?%';
+                $id_ors[] = 'm.meta_value LIKE %s';
+                $args[] = '%/' . $id;
+            }
+            $groups[] = "(m.meta_key = '_bm_source_url' AND (" . implode(' OR ', $id_ors) . '))';
+        }
+        if (!$groups) {
+            return [];
+        }
+
+        $sql = "SELECT p.ID, m.meta_key, m.meta_value FROM {$wpdb->posts} p
+                INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID
+                WHERE p.post_type = 'post' AND p.post_status IN ('publish', 'draft', 'pending', 'future')
+                  AND (" . implode(' OR ', $groups) . ') ORDER BY p.ID ASC';
+        $found = $wpdb->get_results($wpdb->prepare($sql, $args));
+        $out = [];
+        foreach ((array) $found as $hit) {
+            $identity = (string) $hit->meta_key === '_bm_source_key'
+                ? (string) $hit->meta_value
+                : bm_source_identity((string) $hit->meta_value);
+            if ($identity !== '' && isset($targets[$identity]) && !isset($out[$identity])) {
+                $out[$identity] = (int) $hit->ID;
+            }
+        }
+        return $out;
+    }
+}
+
+/**
  * GET با cURL؛ خروجی: ['body', 'code', 'error', 'url' (آدرس نهایی بعد از ریدایرکت)]
  * هر آدرس در یک اجرا فقط یک بار از شبکه خوانده می‌شود (پاسخ‌های موفق چند آدرس آخر در حافظه می‌مانند): auto.php نوع صفحه را
  * قبل از ثبت می‌پرسد و بعد script.php / bot/media.php همان صفحه را دوباره می‌خوانند — بدون این حافظه دو بار دانلود می‌شد.
@@ -976,8 +1183,7 @@ function bm_source_lyrics($body, $song = '') {
  * ------------------------------------------------------ */
 
 /**
- * فهرست آیتم‌های یک صفحه‌ی فهرست سایت مبدأ: صفحه‌ی هنرمند (/artists/{slug}/musics، /videos، /albums) یا فهرست‌های
- * عمومی «ویدیوها» و «آلبوم‌ها» (/videos، /albums) که ساختار یکسانی دارند
+ * فهرست آیتم‌های یک صفحه‌ی فهرست سایت مبدأ: آرشیو هنرمند، فهرست‌های عمومی و صفحه‌های دسته‌ی /genre/religious؛ لینک تصویر و عنوان ممکن است جدا باشند
  * هر آیتم: لینک /{id}/{slug} + «<strong>نام اثر</strong> نام خواننده» (داخل لینک، یا کنار لینکی که فقط تصویر دارد)
  * یا alt تصویر «نام خواننده نام اثر» (وقتی عنوان صفحه نام هنرمند را می‌گوید)
  * خروجی: [['url' => …, 'artist' => …, 'song' => …], …] به ترتیب صفحه (جدیدترین اول)، بدون تکرار
@@ -1004,14 +1210,33 @@ function bm_source_artist_listing($html, $base = '') {
         }
     }
 
-    $items = [];
+    $items  = [];
+    $images = []; // تصویر کارت و عنوان اثر گاهی دو لینک جدا با شناسه‌ی یکسان‌اند
+    $alts   = []; // alt کارت ممکن است تنها جایی باشد که نام خواننده کنار نام اثر آمده
     if (!preg_match_all('#<a\b[^>]*\bhref=(["\'])([^"\']*?/\d{4,}/[^"\'/?\#]+/?)\1[^>]*>(.*?)</a>#isu', $body, $anchors, PREG_SET_ORDER | PREG_OFFSET_CAPTURE)) {
         return [];
     }
     foreach ($anchors as $anchor) {
         $url   = bm_source_abs_url(html_entity_decode($anchor[2][0], ENT_QUOTES | ENT_HTML5, 'UTF-8'), $base);
         $url   = rtrim($url, '/');
+        $key   = preg_match('#/(\d{4,})/[^/]+$#', $url, $key_match) ? $key_match[1] : $url;
         $inner = $anchor[3][0];
+        $image = '';
+        // Lazy-loaded cards may keep a placeholder in src and the real cover in data-src/data-original.
+        $has_image = preg_match('#<img\b[^>]*\b(?:data-src|data-original)=(["\'])(.*?)\1#isu', $inner, $im)
+            || preg_match('#<img\b[^>]*\bsrc=(["\'])(.*?)\1#isu', $inner, $im);
+        if ($has_image) {
+            $image = bm_source_image_url(html_entity_decode($im[2], ENT_QUOTES | ENT_HTML5, 'UTF-8'), $base);
+            if ($image !== '') {
+                $images[$key] = $image;
+            }
+            $alt_text = preg_match('#\balt=(["\'])(.*?)\1#isu', $inner, $alt_match)
+                ? bm_source_text(html_entity_decode($alt_match[2], ENT_QUOTES | ENT_HTML5, 'UTF-8'))
+                : '';
+            if ($alt_text !== '') {
+                $alts[$key] = $alt_text;
+            }
+        }
         $song  = '';
         $who   = '';
         $sure  = false;
@@ -1062,13 +1287,25 @@ function bm_source_artist_listing($html, $base = '') {
         if ($song === '') {
             continue;
         }
+        if ($who === '' && isset($alts[$key]) && bm_source_ends_with_ci($alts[$key], $song)
+            && mb_strlen($alts[$key], 'UTF-8') > mb_strlen($song, 'UTF-8')) {
+            $who = trim((string) preg_replace('/[\s\-–:]+$/u', '', mb_substr($alts[$key], 0, mb_strlen($alts[$key], 'UTF-8') - mb_strlen($song, 'UTF-8'), 'UTF-8')));
+        }
         if ($who === '') {
             $who = $artist;
         }
+        if ($image === '' && isset($images[$key])) {
+            $image = $images[$key];
+        }
         // کلید یکتا: شناسه‌ی عددی پست (/114757513/…) تا لینک نسبی و مطلق یک آیتم دو بار نیاید
-        $key = preg_match('#/(\d{4,})/[^/]+$#', $url, $m) ? $m[1] : $url;
-        if (!isset($items[$key]) || ($sure && empty($items[$key]['sure']))) {
-            $items[$key] = ['url' => $url, 'artist' => $who, 'song' => $song, 'sure' => $sure];
+        $replace = !isset($items[$key])
+            || ($sure && empty($items[$key]['sure']))
+            || ($image !== '' && empty($items[$key]['image']));
+        if ($replace) {
+            if ($image === '' && isset($items[$key]['image'])) {
+                $image = (string) $items[$key]['image'];
+            }
+            $items[$key] = ['url' => $url, 'artist' => $who, 'song' => $song, 'image' => $image, 'sure' => $sure];
         }
     }
     $out = [];
@@ -1080,33 +1317,158 @@ function bm_source_artist_listing($html, $base = '') {
 }
 
 /**
- * خواندن یک صفحه‌ی فهرست سایت مبدأ (فهرست عمومی /videos یا /albums برای ارسال خودکار، یا صفحه‌ی هنرمند) — جدیدترین اول
- * خروجی: ['items' => [url => ['artist', 'song', 'title']], 'error' => '']  (title = «خواننده – اثر» برای گزارش؛ artist ممکن است خالی باشد)
+ * ساخت آدرس صفحه‌ی n فهرست‌های Next.js سایت مبدأ: /genre/religious/page/2
+ * اگر ورودی خودش صفحه‌ی دیگری باشد، ابتدا بخش /page/n حذف می‌شود.
  */
-function bm_source_listing_items($url, $max = 10) {
-    $out      = ['items' => [], 'error' => ''];
-    $response = bm_source_http_get($url, 30);
-    if ($response['body'] === '' || $response['code'] >= 400) {
-        $out['error'] = ($response['error'] !== '' ? 'cURL: ' . $response['error'] : 'HTTP ' . $response['code']);
-        return $out;
+function bm_source_listing_page_url($url, $page) {
+    $page  = max(1, (int) $page);
+    $parts = parse_url((string) $url);
+    if (empty($parts['host']) || !in_array(strtolower((string) ($parts['scheme'] ?? 'https')), ['http', 'https'], true)) {
+        return '';
     }
-    $rows = bm_source_artist_listing($response['body'], $response['url'] !== '' ? $response['url'] : (string) $url);
-    if (empty($rows)) {
-        $out['error'] = 'آیتمی در صفحه پیدا نشد (ساختار صفحه عوض شده؟)';
-        return $out;
+    $scheme = strtolower((string) ($parts['scheme'] ?? 'https'));
+    $origin = $scheme . '://' . $parts['host'] . (isset($parts['port']) ? ':' . (int) $parts['port'] : '');
+    $path   = isset($parts['path']) ? (string) $parts['path'] : '/';
+    $path   = preg_replace('#/page/\d+/?$#i', '', $path);
+    $path   = rtrim((string) $path, '/');
+    if ($path === '') {
+        $path = '';
     }
-    foreach ($rows as $row) {
-        if (count($out['items']) >= max(1, (int) $max)) {
+    return $origin . $path . ($page > 1 ? '/page/' . $page : '');
+}
+
+/** ویژگی HTML ساده (بدون نیاز به DOM extension) */
+function bm_source_html_attr($attributes, $name) {
+    $name = preg_quote((string) $name, '#');
+    if (preg_match('#(?:^|\s)' . $name . '\s*=\s*(["\'])(.*?)\1#isu', (string) $attributes, $m)) {
+        return html_entity_decode((string) $m[2], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    }
+    return '';
+}
+
+/**
+ * آدرس بعدیِ فهرست: اول rel=next / برچسب «بعدی»، سپس مسیر /page/n که MyBia2Music در آرشیو genre به‌کار می‌برد.
+ * فقط همان میزبان دنبال می‌شود تا لینک یک صفحه‌ی مبدأ ما را به دامنه‌ی دیگری نبرد.
+ */
+function bm_source_listing_next_url($html, $base, $next_page, $row_count = 0) {
+    $base_host = strtolower((string) parse_url((string) $base, PHP_URL_HOST));
+    $html      = (string) $html;
+    $tags      = [];
+    if (preg_match_all('#<a\b([^>]*)>(.*?)</a>#isu', $html, $anchors, PREG_SET_ORDER)) {
+        foreach ($anchors as $anchor) {
+            $attributes = (string) $anchor[1];
+            $href       = bm_source_html_attr($attributes, 'href');
+            $rel        = strtolower(bm_source_html_attr($attributes, 'rel'));
+            $label      = bm_source_text((string) $anchor[2] . ' ' . bm_source_html_attr($attributes, 'aria-label') . ' ' . bm_source_html_attr($attributes, 'title'));
+            $is_next    = preg_match('/(?:^|\s)next(?:\s|$)/i', $rel)
+                || preg_match('/\bnext\b|صفحه\s*بعد|بعدی/iu', $label);
+            if ($href !== '' && $is_next) {
+                $tags[] = $href;
+            }
+        }
+    }
+    if (preg_match_all('#<link\b([^>]*)>#isu', $html, $links, PREG_SET_ORDER)) {
+        foreach ($links as $link) {
+            $attributes = (string) $link[1];
+            $rel        = strtolower(bm_source_html_attr($attributes, 'rel'));
+            $href       = bm_source_html_attr($attributes, 'href');
+            if ($href !== '' && preg_match('/(?:^|\s)next(?:\s|$)/i', $rel)) {
+                $tags[] = $href;
+            }
+        }
+    }
+    foreach ($tags as $href) {
+        $candidate = bm_source_abs_url($href, $base);
+        $host      = strtolower((string) parse_url($candidate, PHP_URL_HOST));
+        if ($host !== '' && $host === $base_host && preg_match('#^https?://#i', $candidate)) {
+            return $candidate;
+        }
+    }
+    if ((int) $row_count >= 10) {
+        return bm_source_listing_page_url($base, $next_page);
+    }
+    return '';
+}
+
+/**
+ * خواندن فهرست سایت مبدأ. صفحات بعدی با rel=next یا مسیر /page/n دنبال می‌شوند؛
+ * $max_pages=1 فقط همان صفحه را می‌خواند (برای پردازش مرحله‌ای آرشیو بزرگ).
+ * خروجی: ['items' => [url => ['artist', 'song', 'title', 'image']], 'error', 'pages', 'warnings'].
+ */
+function bm_source_listing_items($url, $max = 10, $max_pages = 50) {
+    $out       = ['items' => [], 'error' => '', 'pages' => 0, 'warnings' => []];
+    $max       = max(1, (int) $max);
+    $max_pages = max(1, min(250, (int) $max_pages));
+    $current   = (string) $url;
+    $seen_urls = [];
+    $seen_sets = [];
+
+    for ($page = 1; $page <= $max_pages; $page++) {
+        if ($current === '' || isset($seen_urls[$current])) {
+            $out['warnings'][] = 'صفحه‌بندی تکراری شد؛ خواندن برای جلوگیری از حلقه متوقف شد.';
             break;
         }
-        if ($row['url'] === '' || isset($out['items'][$row['url']])) {
-            continue;
+        $seen_urls[$current] = true;
+        $response = bm_source_http_get($current, 30, ['memo' => false]);
+        if ($response['body'] === '' || $response['code'] >= 400) {
+            $message = ($response['error'] !== '' ? 'cURL: ' . $response['error'] : 'HTTP ' . $response['code']);
+            if ($page === 1) {
+                $out['error'] = $message;
+            } elseif (in_array((int) $response['code'], [404, 410], true)) {
+                // نبودن صفحه‌ی بعدی پایان طبیعی فهرست است.
+                break;
+            } else {
+                $out['warnings'][] = 'صفحه‌ی ' . $page . ': ' . $message;
+            }
+            break;
         }
-        $out['items'][$row['url']] = [
-            'artist' => $row['artist'],
-            'song'   => $row['song'],
-            'title'  => trim(($row['artist'] !== '' ? $row['artist'] . ' – ' : '') . $row['song']),
-        ];
+        $base = $response['url'] !== '' ? $response['url'] : $current;
+        $rows = bm_source_artist_listing($response['body'], $base);
+        if (empty($rows)) {
+            if ($page === 1) {
+                $out['error'] = 'آیتمی در صفحه پیدا نشد (ساختار صفحه عوض شده؟)';
+            } else {
+                $out['warnings'][] = 'صفحه‌ی ' . $page . ' بارگذاری شد ولی لینک پستی پیدا نشد؛ خواندن متوقف شد.';
+            }
+            break;
+        }
+        $page_urls = [];
+        foreach ($rows as $row) {
+            if (empty($row['url'])) {
+                continue;
+            }
+            $item_url = rtrim((string) $row['url'], '/');
+            $page_urls[] = $item_url;
+            if (!isset($out['items'][$item_url])) {
+                $out['items'][$item_url] = [
+                    'artist' => (string) $row['artist'],
+                    'song'   => (string) $row['song'],
+                    'title'  => trim(($row['artist'] !== '' ? $row['artist'] . ' – ' : '') . $row['song']),
+                    'image'  => isset($row['image']) ? (string) $row['image'] : '',
+                ];
+            }
+            if (count($out['items']) >= $max) {
+                break;
+            }
+        }
+        $signature = sha1(implode("\n", array_values(array_unique($page_urls))));
+        if (isset($seen_sets[$signature])) {
+            $out['warnings'][] = 'صفحه‌ی ' . $page . ' همان ردیف‌های صفحه‌ی قبلی را برگرداند؛ صفحه‌بندی متوقف شد.';
+            break;
+        }
+        $seen_sets[$signature] = true;
+        $out['pages'] = $page;
+        if (count($out['items']) >= $max || $page >= $max_pages) {
+            if ($page >= $max_pages && $max_pages > 1 && count($out['items']) < $max) {
+                $out['warnings'][] = 'حد مجاز صفحات (' . $max_pages . ') رسید.';
+            }
+            break;
+        }
+        $next = bm_source_listing_next_url($response['body'], $base, $page + 1, count($rows));
+        if ($next === '') {
+            break;
+        }
+        $current = $next;
     }
     return $out;
 }

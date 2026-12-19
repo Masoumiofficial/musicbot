@@ -1491,20 +1491,13 @@ function bm_post_id_by_song_title($artist, $song) {
 
 /** شناسه‌ی پستی که از همین لینک مبدأ ساخته شده (متای _bm_source_url) یا 0 */
 function bm_post_id_by_source_url($url) {
-    global $wpdb;
     $url = trim((string) $url);
-    if ($url === '') {
+    if ($url === '' || !function_exists('bm_source_post_ids_by_urls')) {
         return 0;
     }
-    return (int) $wpdb->get_var($wpdb->prepare(
-        "SELECT p.ID FROM {$wpdb->posts} p
-         INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID
-         WHERE m.meta_key = '_bm_source_url' AND m.meta_value = %s
-         AND p.post_type = 'post'
-         AND p.post_status IN ('publish', 'draft', 'pending', 'future')
-         ORDER BY p.ID ASC LIMIT 1",
-        $url
-    ));
+    $identity = bm_source_identity($url);
+    $found = bm_source_post_ids_by_urls([$url]);
+    return $identity !== '' && isset($found[$identity]) ? (int) $found[$identity] : 0;
 }
 
 /**
@@ -1913,6 +1906,13 @@ if ($bm_artist_tax_early !== '' && count(bm_split_artists($artist)) === 1 && !te
     }
 }
 
+// قفل canonical پیش از بررسی تکراری و تا پایان درخواست نگه داشته می‌شود؛ cron و ارسال دستی/آرشیو دیگر نمی‌توانند
+// هم‌زمان هر دو از نبودن پست نتیجه بگیرند و یک آهنگ را دوباره بسازند.
+if (!bm_source_lock_hold($postUrl, 15)) {
+    $bm_lock_msg = 'ارسال همین لینک در مسیر دیگری هم‌زمان در حال انجام است یا قفل دیتابیس در دسترس نیست؛ برای جلوگیری از پست تکراری چیزی ساخته نشد. چند لحظه بعد دوباره تلاش کنید.';
+    exit('خطا: ' . $bm_lock_msg . bm_result_marker('error', ['reason' => 'busy', 'message' => $bm_lock_msg]));
+}
+
 $source_exists = bm_post_id_by_source_url($postUrl);
 if ($source_exists) {
     if (isset($GLOBALS['bm_auto_job']) && is_array($GLOBALS['bm_auto_job'])) {
@@ -2031,6 +2031,14 @@ $post_data = [
     'comment_status'=> 'open',
     'ping_status'   => 'closed',
 ];
+$post_source_url = isset($postUrl) ? esc_url_raw((string) $postUrl) : '';
+if ($post_source_url !== '') {
+    $post_data['meta_input'] = ['_bm_source_url' => $post_source_url];
+    $post_source_key = bm_source_identity($post_source_url);
+    if ($post_source_key !== '') {
+        $post_data['meta_input']['_bm_source_key'] = $post_source_key;
+    }
+}
 
 $post_id = wp_insert_post($post_data, true);
 
@@ -2039,8 +2047,9 @@ if (is_wp_error($post_id) || !$post_id) {
     exit('خطا در ایجاد پست: ' . esc_html($msg) . bm_result_marker('error', ['reason' => 'insert', 'message' => 'خطا در ایجاد پست: ' . $msg]));
 }
 
-// لینک مبدأ روی پست می‌ماند تا همان آهنگ دوباره ثبت نشود (و آرشیو هنرمندان وضعیت را دقیق نشان دهد)
+// لینک خام برای گزارش/سازگاری می‌ماند؛ کلید canonical تکرارهای www، اسلاگ متفاوت و query را هم می‌گیرد.
 update_post_meta($post_id, '_bm_source_url', esc_url_raw($postUrl));
+update_post_meta($post_id, '_bm_source_key', bm_source_identity($postUrl));
 
 /* -------------------------------------------------------
  |  8) سئو (Rank Math / Yoast) — عنوان متا = عنوان پست («دانلود آهنگ {song} از {artist}»)

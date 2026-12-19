@@ -5,7 +5,7 @@
  *  - ارسال تکی، انتخاب‌شده‌ها، ناموفق‌ها و «همه‌ی ارسال‌نشده‌های فیلتر جاری» با پنجره‌ی پیشرفت
  *  - بررسی یک آیتم (probe) و خواندن فهرست‌های یک هنرمند از مبدأ (enrich)
  */
-// BMFA_APP_VERSION 5 — شماره‌ی نسخه‌ی این فایل؛ core/api.php آن را از متن فایل می‌خواند (باید با BMFA_API_VERSION یکی باشد)
+// BMFA_APP_VERSION 7 — شماره‌ی نسخه‌ی این فایل؛ core/api.php آن را از متن فایل می‌خواند (باید با BMFA_API_VERSION یکی باشد)
 (function ($) {
     "use strict";
 
@@ -17,7 +17,7 @@
     const KINDS = $.extend({"": "تک‌آهنگ؟"}, cfg.kinds || {});
     const KIND_ICONS = {music: "♪", "": "♪", video: "▶", album: "▤", podcast: "◉", remix: "⟳", madahi: "☾", track: "▫", playlist: "≡"};
     // مهلت هر ارسال (مثل آرشیو هنرمندان): ویدیو/آلبوم/پادکست طولانی‌ترند
-    const SEND_TIMEOUTS = {music: 600000, "": 600000, video: 1500000, album: 1800000, podcast: 900000, remix: 600000, madahi: 600000, track: 600000, playlist: 600000};
+    const SEND_TIMEOUTS = {music: 960000, "": 960000, video: 1500000, album: 1800000, podcast: 900000, remix: 600000, madahi: 600000, track: 600000, playlist: 600000};
     const LOADER_TEXTS = {
         music: "لطفاً تا پایان عملیات صفحه را نبندید...",
         video: "کیفیت‌های ویدیو به هاست دانلود منتقل می‌شوند؛ ممکن است چند دقیقه طول بکشد — صفحه را نبندید...",
@@ -36,7 +36,10 @@
         syncing: false,
         syncStop: false,
         bulkRunning: false,
-        bulkStop: false,
+        bulkJobId: 0,
+        jobPollTimer: null,
+        jobsRefreshTimer: null,
+        jobs: {},
         coreStale: ""  // توضیح وقتی فایل‌های پوشه‌ی core روی هاست قدیمی مانده‌اند ("" = همه هم‌نسخه)
     };
 
@@ -400,7 +403,7 @@
         });
     }
 
-    /* ---------- ارسال دسته‌ای ---------- */
+    /* ---------- صف ارسال سمت سرور ---------- */
     function setBulkProgress(done, total) {
         const v = total ? Math.round(done / total * 100) : 0;
         $("#bulkBar").css("width", v + "%");
@@ -410,21 +413,20 @@
     }
     function openBulk(total) {
         state.bulkRunning = true;
-        state.bulkStop = false;
+        state.bulkJobId = 0;
         $("#bulkModal").addClass("is-open").attr("aria-hidden", "false");
         $("body").addClass("modal-open");
-        $("#bulkFinish").prop("hidden", true);
-        $("#bulkStop").prop("hidden", false).prop("disabled", false).text("توقف بعد از مطلب جاری");
-        $("#bulkClose").hide();
-        $("#bulkOk, #bulkExists, #bulkSkipped, #bulkFail").text("0");
+        $("#bulkFinish, #bulkResume").prop("hidden", true);
+        $("#bulkStop").prop("hidden", false).prop("disabled", false).text("توقف بعد از آیتم جاری");
+        $("#bulkClose").show();
+        $("#bulkOk, #bulkExists, #bulkSkipped, #bulkFail, #bulkWarn").text("0");
         $("#bulkFailedList").empty();
         $("#bulkFailed").prop("hidden", true);
         setBulkProgress(0, total);
-        $("#bulkStatus").text("مطالب تک‌به‌تک و پشت‌سرهم ارسال می‌شوند؛ نوع هر مطلب از خود صفحه‌ی مبدأ تشخیص داده می‌شود (تک‌آهنگ → ربات، بقیه → پست‌ساز).");
-        $("#bulkCurrentPost").html('<span class="bulk-current-dot"></span><span>آماده‌سازی ارسال...</span>');
+        $("#bulkStatus").text("صف در سرور ذخیره می‌شود؛ پس از شروع، بستن تب یا قطع اینترنت آن را متوقف نمی‌کند.");
+        $("#bulkCurrentPost").html('<span class="bulk-current-dot"></span><span>در حال ساخت صف پایدار...</span>');
     }
     function closeBulk() {
-        if (state.bulkRunning) return;
         $("#bulkModal").removeClass("is-open").attr("aria-hidden", "true");
         $("body").removeClass("modal-open");
     }
@@ -432,44 +434,197 @@
         $("#bulkFailed").prop("hidden", false);
         $("#bulkFailedList").append("<li><b>" + fa(n) + ".</b> " + esc(title) + "<small>" + esc(message || "خطای نامشخص") + "</small></li>");
     }
+    function renderBulkIssues(issues, total, truncated) {
+        const items = Array.isArray(issues) ? issues : [];
+        $("#bulkFailedList").empty();
+        items.forEach(function (issue) {
+            const prefix = issue.status === "skipped" ? "رد شد: " : (issue.warning ? "⚠ " : "");
+            let message = issue.message || "خطای نامشخص";
+            if (issue.warning) message += " — هشدار: " + issue.warning;
+            addFailed((parseInt(issue.seq, 10) || 0) + 1, issue.title || ("#" + issue.source_id), prefix + message);
+        });
+        const hidden = items.length === 0 && !(parseInt(truncated, 10) > 0);
+        $("#bulkFailed").prop("hidden", hidden);
+        if (!hidden && parseInt(truncated, 10) > 0) {
+            $("#bulkFailedList").append("<li><small>" + fa(truncated) + " مورد دیگر از " + fa(total || (items.length + truncated)) + " مورد در این نمایش خلاصه شده است.</small></li>");
+        }
+    }
+    function jobStateLabel(job) {
+        if (job.status === "queued") return "در صف";
+        if (job.status === "running") return job.worker_active ? "در حال اجرا" : "نیازمند بررسی worker";
+        if (job.status === "paused") return job.worker_active && job.processing > 0 ? "در حال توقف امن" : "متوقف‌شده";
+        if (job.status === "complete") return job.failed ? "تمام‌شده با خطا" : "تمام‌شده";
+        return "نیازمند بازیابی";
+    }
+    function jobStateClass(job) {
+        if (job.status === "running" || job.status === "queued") return job.worker_active ? "is-running" : "is-queued";
+        if (job.status === "paused") return "is-paused";
+        if (job.status === "complete" && !job.failed) return "is-complete";
+        return "is-failed";
+    }
+    function renderJobCard(job) {
+        const total = parseInt(job.total, 10) || 0;
+        const done = parseInt(job.done, 10) || 0;
+        const percent = total ? Math.min(100, Math.round(done / total * 100)) : 0;
+        let actions = '<button type="button" class="job-action job-watch" data-job="' + job.id + '">نمایش پیشرفت</button>';
+        if (job.status === "queued" || job.status === "running") {
+            actions += '<button type="button" class="job-action danger job-pause" data-job="' + job.id + '">توقف امن</button>';
+        }
+        if (job.can_resume) {
+            const retry = job.status === "complete" && job.failed > 0;
+            actions += '<button type="button" class="job-action primary job-resume" data-job="' + job.id + '" data-retry="' + (retry ? "1" : "0") + '">' + (retry ? "تلاش دوباره‌ی خطاها" : (job.status === "running" || job.status === "queued" ? "بازیابی worker" : "ادامه‌ی صف")) + '</button>';
+        }
+        const current = job.current_id
+            ? '<div class="job-current">' + (job.processing ? "در حال پردازش: " : "آینده: ") + '<b>#' + fa(job.current_id) + '</b> ' + esc(job.current_title || "") + '</div>'
+            : "";
+        const error = job.last_error ? '<div class="job-error">' + esc(job.last_error) + '</div>' : "";
+        return '<article class="job-card" data-job="' + job.id + '">' +
+            '<div class="job-top"><span class="job-name">صف #' + fa(job.id) + ' — ' + fa(done) + ' از ' + fa(total) + ' مورد</span><span class="job-state ' + jobStateClass(job) + '">' + jobStateLabel(job) + '</span></div>' +
+            '<div class="job-progress"><i style="width:' + percent + '%"></i></div>' +
+            '<div class="job-details"><span><b>' + fa(job.ok) + '</b> ثبت‌شده</span><span><b>' + fa(job.exists) + '</b> تکراری</span><span><b>' + fa(job.skipped) + '</b> ردشده</span><span><b>' + fa(job.failed) + '</b> ناموفق</span><span><b>' + fa(job.warnings) + '</b> هشدار</span><span>آخرین به‌روزرسانی: ' + esc(job.updated_at || "—") + '</span></div>' +
+            current + error + '<div class="job-actions">' + actions + '</div></article>';
+    }
+    function hasActiveQueue() {
+        return Object.keys(state.jobs).some(function (id) {
+            return state.jobs[id].status === "queued" || state.jobs[id].status === "running" || state.jobs[id].status === "paused";
+        });
+    }
+    function renderJobs(jobs) {
+        state.jobs = {};
+        (jobs || []).forEach(function (job) { state.jobs[job.id] = job; });
+        const html = (jobs || []).map(renderJobCard);
+        $("#jobList").html(html.length ? html.join("") : '<div class="job-empty">صفی ثبت نشده است. ارسال دسته‌ای بعد از تأیید در همین‌جا ذخیره می‌شود.</div>');
+        const active = hasActiveQueue() || state.bulkRunning || state.busy;
+        $("#sendSelected, #sendFiltered, #sendFailed").prop("disabled", active);
+    }
+    async function loadJobs() {
+        const res = await api("jobs", {}, "POST", 30000);
+        if (res.status === "ok") {
+            renderJobs(res.jobs || []);
+        } else {
+            $("#jobList").html('<div class="job-empty">خواندن صف‌ها ناموفق بود: ' + esc(res.message || "خطای نامشخص") + '</div>');
+        }
+        return res;
+    }
+    function updateBulkFromJob(job, startMessage) {
+        if (!job) return;
+        state.bulkJobId = parseInt(job.id, 10) || 0;
+        const total = parseInt(job.total, 10) || 0;
+        const done = parseInt(job.done, 10) || 0;
+        setBulkProgress(done, total);
+        $("#bulkOk").text(fa(job.ok));
+        $("#bulkExists").text(fa(job.exists));
+        $("#bulkSkipped").text(fa(job.skipped));
+        $("#bulkFail").text(fa(job.failed));
+        $("#bulkWarn").text(fa(job.warnings));
+        const title = job.current_title ? esc(job.current_title) : "";
+        if (job.processing && job.current_id) {
+            $("#bulkCurrentPost").html('<span class="bulk-current-dot"></span><span>در حال پردازش #' + fa(job.current_id) + ' — ' + title + '</span>');
+        } else if (job.queued > 0) {
+            $("#bulkCurrentPost").html('<span class="bulk-current-dot"></span><span>' + fa(job.queued) + ' مورد در صف امن سرور مانده است.</span>');
+        } else if (job.status === "complete") {
+            $("#bulkCurrentPost").html('<span class="bulk-current-check">✓</span><span>' + fa(job.ok) + ' ثبت شد، ' + fa(job.exists) + ' تکراری، ' + fa(job.skipped) + ' رد شد، ' + fa(job.failed) + ' ناموفق، ' + fa(job.warnings) + ' هشدار.</span>');
+        }
+        const active = job.status === "queued" || job.status === "running";
+        state.bulkRunning = active;
+        if (job.status === "paused") {
+            $("#bulkStatus").text(job.worker_active && job.processing > 0
+                ? "درخواست توقف ثبت شد؛ آیتم جاری در حال پایان است و پس از آن صف متوقف می‌شود."
+                : ("صف متوقف شد؛ " + fa(job.done) + ' از ' + fa(job.total) + ' مورد تکمیل شده است. می‌توانید بعداً ادامه دهید.'));
+        } else if (job.status === "complete") {
+            $("#bulkStatus").text("پردازش سمت سرور کامل شد." + (job.failed ? ' ' + fa(job.failed) + ' مورد ناموفق ماند.' : "") + (job.last_error ? " " + job.last_error : ""));
+        } else if (job.status === "failed") {
+            $("#bulkStatus").text("worker متوقف شد؛ پیشرفت در دیتابیس حفظ شده است. از «بازیابی» صف را ادامه دهید.");
+        } else if (job.status === "running" && !job.worker_active) {
+            $("#bulkStatus").text("صف در دیتابیس امن است؛ worker پاسخ نمی‌دهد و تلاش بازیابی انجام می‌شود." + (job.last_error ? " " + job.last_error : ""));
+        } else {
+            $("#bulkStatus").text(startMessage || (job.worker_active ? "سرور در حال پردازش است؛ این پنجره را می‌توانید ببندید." : "صف ذخیره شد؛ اتصال worker در حال بازیابی است."));
+        }
+        $("#bulkStop").prop("hidden", !active).prop("disabled", false).text("توقف بعد از آیتم جاری");
+        $("#bulkFinish").prop("hidden", active);
+        const canResume = !!job.can_resume;
+        $("#bulkResume").prop("hidden", !canResume).text(job.status === "complete" && job.failed ? "تلاش دوباره‌ی خطاها" : "ادامه‌ی صف").attr("data-retry", job.status === "complete" && job.failed ? "1" : "0");
+        if (job.status === "complete" || job.status === "paused" || job.status === "failed") {
+            state.bulkRunning = false;
+            loadStats();
+            loadList(state.filters.page);
+        }
+        renderJobs([job].concat(Object.keys(state.jobs).map(function (id) { return state.jobs[id]; }).filter(function (other) { return String(other.id) !== String(job.id); })));
+    }
+    function watchJob(jobId, showModal) {
+        jobId = parseInt(jobId, 10) || 0;
+        if (!jobId) return;
+        if (state.jobPollTimer) clearInterval(state.jobPollTimer);
+        state.bulkJobId = jobId;
+        if (showModal) {
+            $("#bulkModal").addClass("is-open").attr("aria-hidden", "false");
+            $("body").addClass("modal-open");
+        }
+        let inFlight = false;
+        const poll = async function () {
+            if (inFlight) return;
+            inFlight = true;
+            const res = await api("job_status", {job_id: jobId}, "POST", 30000);
+            if (res.status === "ok" && res.job) {
+                updateBulkFromJob(res.job);
+                renderBulkIssues(res.issues || [], res.issues_total, res.issues_truncated);
+                const settled = res.job.status === "complete" || res.job.status === "failed"
+                    || (res.job.status === "paused" && (!res.job.processing || !res.job.worker_active));
+                if (settled) {
+                    clearInterval(state.jobPollTimer);
+                    state.jobPollTimer = null;
+                    loadJobs();
+                }
+            } else {
+                $("#bulkStatus").text("ارتباط پنل موقتاً قطع شد؛ صف ذخیره‌شده روی سرور می‌تواند ادامه پیدا کند. با بازکردن دوباره‌ی صفحه پیشرفت را ببینید.");
+            }
+            inFlight = false;
+        };
+        poll();
+        state.jobPollTimer = setInterval(poll, 5000);
+    }
     async function runBulk(ids, what) {
         const total = ids.length;
         if (!total) { alert("مطلبی برای ارسال نیست."); return; }
-        if (!confirm("تعداد " + total + " " + what + " به‌صورت تکی و پشت‌سرهم ارسال می‌شود. ادامه می‌دهید؟")) return;
+        if (state.bulkRunning || state.busy || hasActiveQueue()) { alert("یک صف ارسال باز یا ارسال تکی در همین صفحه وجود دارد؛ ابتدا همان را کامل کنید یا متوقف/ادامه دهید."); return; }
+        if (!confirm("تعداد " + total + " " + what + " در صف پایدار سرور ثبت می‌شود. پس از شروع می‌توانید تب را ببندید یا اینترنت را قطع کنید؛ پردازش و پیشرفت از داخل پنل قابل پیگیری و بازیابی است. ادامه می‌دهید؟")) return;
         openBulk(total);
-        const counts = {ok: 0, exists: 0, skipped: 0, error: 0, warn: 0};
-        let done = 0, stopped = false;
-        for (let i = 0; i < ids.length; i++) {
-            const id = ids[i];
-            const row = state.rows[id];
-            $("#bulkCurrentPost").html('<span class="bulk-current-dot"></span><span>' + esc(row ? rowTitle(row) : "#" + id) + "</span>");
-            const res = await sendOne(id, false);
-            const title = res.title || (row ? rowTitle(row) : "#" + id);
-            showSendResult(res);
-            applyRowResult(id, res);
-            if (res.status === "ok") { counts.ok++; if (res.warning) { counts.warn++; addFailed(i + 1, title, "⚠ " + res.warning); } }
-            else if (res.status === "exists") counts.exists++;
-            else if (res.status === "skipped") { counts.skipped++; addFailed(i + 1, title, "رد شد: " + (res.message || "")); }
-            else { counts.error++; addFailed(i + 1, title, res.message); }
-            done = i + 1;
-            $("#bulkOk").text(fa(counts.ok)); $("#bulkExists").text(fa(counts.exists)); $("#bulkSkipped").text(fa(counts.skipped)); $("#bulkFail").text(fa(counts.error));
-            setBulkProgress(done, total);
-            if (state.bulkStop && i < ids.length - 1) { stopped = true; break; }
+        const res = await api("job_start", {ids: ids, same_title: 0}, "POST", 60000);
+        if (res.status !== "ok" || !res.job) {
+            state.bulkRunning = false;
+            closeBulk();
+            toast("error", "صف ارسال ساخته نشد", res.message || "خطای نامشخص؛ اگر ارتباط قطع شد، فهرست صف‌ها را تازه کنید.");
+            loadJobs();
+            return;
         }
-        state.bulkRunning = false;
-        $("#bulkStatus").text(stopped ? "ارسال متوقف شد. " + fa(done) + " از " + fa(total) + " مطلب پردازش شد." : "عملیات ارسال به پایان رسید.");
-        $("#bulkCurrentPost").html('<span class="bulk-current-check">✓</span><span>' + fa(counts.ok) + " ثبت شد" + (counts.warn ? " (" + fa(counts.warn) + " مورد بدون فایل)" : "") + "، " + fa(counts.exists) + " تکراری، " + fa(counts.skipped) + " رد شد، " + fa(counts.error) + " خطا" + (stopped ? " (ناتمام)" : "") + "</span>");
-        $("#bulkStop").prop("hidden", true);
-        $("#bulkFinish").prop("hidden", false);
-        $("#bulkClose").show();
-        loadStats();
+        const startMessage = (res.message || "") + (res.ignored ? " " + fa(res.ignored) + " شناسه‌ی نامعتبر/غیرقابل ارسال کنار گذاشته شد." : "");
+        updateBulkFromJob(res.job, startMessage);
+        if (!res.dispatch_ok) {
+            $("#bulkStatus").text(startMessage || "صف ذخیره شد؛ worker را از فهرست صف‌ها بازیابی کنید.");
+        }
+        await loadJobs();
+        watchJob(res.job.id, true);
+    }
+    async function pauseJob(jobId) {
+        const res = await api("job_pause", {job_id: jobId}, "POST", 30000);
+        if (res.status !== "ok") { toast("error", "توقف صف انجام نشد", res.message); return; }
+        if (String(state.bulkJobId) === String(jobId) && res.job) updateBulkFromJob(res.job);
+        loadJobs();
+    }
+    async function resumeJob(jobId, retryFailed) {
+        const res = await api("job_resume", {job_id: jobId, retry_failed: retryFailed ? 1 : 0}, "POST", 30000);
+        if (res.status !== "ok" || !res.job) { toast("error", "ادامه‌ی صف ناموفق بود", res.message); loadJobs(); return; }
+        if (!res.dispatch_ok) toast("warn", "صف ذخیره شد ولی worker شروع نشد", res.message || "از تازه‌سازی صف‌ها یا WP-Cron برای بازیابی استفاده کنید.");
+        updateBulkFromJob(res.job, "صف برای ادامه به worker داده شد.");
+        await loadJobs();
+        watchJob(jobId, true);
     }
     function selectedIds() {
         return $(".row-check:checked").closest(".post-item").map(function () { return parseInt($(this).attr("data-id"), 10); }).get();
     }
     function updateSelected() {
         const n = selectedIds().length;
-        $("#sendSelected").prop("disabled", n === 0).find("span").last().text(n ? "ارسال " + fa(n) + " انتخاب‌شده" : "ارسال انتخاب‌شده‌ها");
+        $("#sendSelected").prop("disabled", n === 0 || hasActiveQueue() || state.bulkRunning || state.busy).find("span").last().text(n ? "ارسال " + fa(n) + " انتخاب‌شده" : "ارسال انتخاب‌شده‌ها");
     }
 
     /* ---------- همگام‌سازی با نقشه‌ی سایت ---------- */
@@ -478,14 +633,14 @@
         if (force && !confirm("همه‌ی فایل‌های نقشه‌ی سایت مبدأ (ده‌ها فایل) دوباره خوانده می‌شوند؛ وضعیت ارسال‌ها و نام‌های خوانده‌شده حفظ می‌شود. ادامه می‌دهید؟")) return;
         state.syncing = true;
         state.syncStop = false;
-        $("#syncBtn, #rebuildBtn").prop("disabled", true);
+        $("#syncBtn, #rebuildBtn, #madahiSyncBtn").prop("disabled", true);
         $("#syncCard").prop("hidden", false);
         $("#syncErrors").empty().prop("hidden", true);
         $("#syncBar").css("width", "0%");
         $("#syncDone, #syncTotal, #syncRows, #syncNew").text("0");
         $("#syncTitle").text("در حال خواندن نقشه‌ی سایت مبدأ");
         $("#syncCurrent").text("بررسی نسخه‌ی فایل‌های سرور...");
-        $("#syncStop").prop("hidden", false).prop("disabled", false).text("توقف بعد از فایل جاری");
+        $("#syncStop").prop("hidden", false).prop("disabled", false).text("توقف بعد از مورد جاری");
         const st = await api("stats");
         if (st.status !== "ok") {
             // خودِ stats جواب نداد (مثلاً سرور نام عملیات را نشناخت): شروع نکردن و نشان دادن گزارش سرور
@@ -551,9 +706,92 @@
         finishSyncUi();
         loadList(1);
     }
+    /* ---------- همگام‌سازی آرشیو دسته‌ی religious (صفحه‌به‌صفحه) ---------- */
+    async function syncMadahi() {
+        if (state.syncing) return;
+        if (!confirm("آرشیو /genre/religious کامل صفحه‌به‌صفحه خوانده می‌شود. ردیف‌های تازه یا موجود در فهرست محلی به‌عنوان مداحی علامت می‌خورند؛ وضعیت ارسال‌ها حفظ می‌شود و هیچ پستی ساخته یا منتشر نمی‌شود. ادامه می‌دهید؟")) return;
+        state.syncing = true;
+        state.syncStop = false;
+        $("#syncBtn, #rebuildBtn, #madahiSyncBtn, #diagBtn").prop("disabled", true);
+        $("#syncCard").prop("hidden", false);
+        $("#syncErrors").empty().prop("hidden", true).attr("class", "sync-errors");
+        $("#syncBar").css("width", "0%");
+        $("#syncDone, #syncRows, #syncNew").text("0");
+        $("#syncTotal").text("؟");
+        $("#syncTitle").text("در حال خواندن آرشیو مداحی / religious");
+        $("#syncCurrent").text("بررسی نسخه‌ی فایل‌های سرور...");
+        $("#syncStop").prop("hidden", false).prop("disabled", false).text("توقف بعد از صفحه‌ی جاری");
+
+        const st = await api("stats");
+        if (st.status !== "ok" || checkCore(st)) {
+            $("#syncTitle").text("خواندن آرشیو مداحی شروع نشد");
+            $("#syncCurrent").text(st.status !== "ok" ? ("خطا: " + (st.message || "آمار سرور خوانده نشد")) : "فایل‌های core روی هاست با این صفحه هم‌نسخه نیستند.");
+            if (st.status !== "ok") showServerReport(st);
+            finishSyncUi();
+            return;
+        }
+
+        let pages = 0, rows = 0, fresh = 0, updated = 0;
+        const seenSignatures = new Set();
+        let done = false, stopped = false, error = "";
+        const maxPages = 250;
+        for (let page = 1; page <= maxPages; page++) {
+            if (state.syncStop && pages > 0) { stopped = true; break; }
+            $("#syncCurrent").text("آرشیو مذهبی — صفحه‌ی " + fa(page));
+            const res = await api("madahi_step", {page: page}, "POST", 60000);
+            if (res.status !== "ok") {
+                error = "صفحه‌ی " + fa(page) + ": " + (res.message || "خطای نامشخص");
+                $("#syncErrors").prop("hidden", false).append("<li>" + esc(error) + "</li>");
+                break;
+            }
+            if (res.done) { done = true; break; }
+            if (!res.count) {
+                error = "صفحه‌ی " + fa(page) + " ردیفی برنگرداند؛ برای جلوگیری از پایان زودهنگام، ادامه متوقف شد.";
+                $("#syncErrors").prop("hidden", false).append("<li>" + esc(error) + "</li>");
+                break;
+            }
+            if (res.signature && seenSignatures.has(res.signature)) {
+                error = "صفحه‌ی " + fa(page) + " آیتم‌های صفحه‌ای را که پیش‌تر خوانده شد دوباره برگرداند؛ مسیر صفحه‌بندی را بررسی کنید.";
+                $("#syncErrors").prop("hidden", false).append("<li>" + esc(error) + "</li>");
+                break;
+            }
+            if (res.signature) seenSignatures.add(res.signature);
+            pages++;
+            rows += parseInt(res.count, 10) || 0;
+            fresh += parseInt(res.new, 10) || 0;
+            updated += parseInt(res.updated, 10) || 0;
+            $("#syncDone").text(fa(pages));
+            $("#syncRows").text(fa(rows));
+            $("#syncNew").text(fa(fresh));
+            $("#syncBar").css("width", Math.min(94, 4 + pages * 4) + "%");
+            if (state.syncStop) { stopped = true; break; }
+        }
+        if (pages >= maxPages && !done && !stopped && !error) {
+            error = "به سقف ایمنیِ " + fa(maxPages) + " صفحه رسیدیم؛ برای تأیید ادامه‌ی آرشیو صفحه‌بندی منبع را بررسی کنید.";
+            $("#syncErrors").prop("hidden", false).append("<li>" + esc(error) + "</li>");
+        }
+        if (done) {
+            $("#syncTitle").text("آرشیو مذهبی کامل خوانده شد");
+            $("#syncBar").css("width", "100%");
+        } else if (stopped) {
+            $("#syncTitle").text("خواندن آرشیو مذهبی متوقف شد؛ اجرای دوباره امن است");
+        } else if (error) {
+            $("#syncTitle").text("آرشیو مذهبی ناقص ماند");
+        }
+        $("#syncCurrent").text(fa(pages) + " صفحه، " + fa(rows) + " ردیف خوانده شد؛ " + fa(fresh) + " تازه و " + fa(updated) + " ردیف موجود به‌روز شد. وضعیت ارسال‌ها حفظ شد؛ هیچ پستی منتشر نشد." + (stopped ? " (متوقف‌شده)" : ""));
+        if (pages > 0) {
+            state.filters.kind = "madahi";
+            state.filters.status = "all";
+            $("#fKind").val("madahi");
+            $("#fStatus").val("all");
+        }
+        finishSyncUi();
+        if (pages > 0) loadList(1);
+    }
+
     function finishSyncUi() {
         state.syncing = false;
-        $("#syncBtn, #rebuildBtn, #diagBtn").prop("disabled", false);
+        $("#syncBtn, #rebuildBtn, #madahiSyncBtn, #diagBtn").prop("disabled", false);
         $("#syncStop").prop("hidden", true);
         loadStats();
     }
@@ -573,7 +811,7 @@
     async function runDiag() {
         if (state.syncing) return;
         state.syncing = true;
-        $("#syncBtn, #rebuildBtn, #diagBtn").prop("disabled", true);
+        $("#syncBtn, #rebuildBtn, #madahiSyncBtn, #diagBtn").prop("disabled", true);
         $("#syncCard").prop("hidden", false);
         $("#syncErrors").empty().prop("hidden", true);
         $("#syncBar").css("width", "0%");
@@ -592,7 +830,7 @@
             showSyncDetail(lines, res.ok && !state.coreStale ? "ok" : "error");
         }
         state.syncing = false;
-        $("#syncBtn, #rebuildBtn, #diagBtn").prop("disabled", false);
+        $("#syncBtn, #rebuildBtn, #madahiSyncBtn, #diagBtn").prop("disabled", false);
     }
 
     /* ---------- هنرمند: پیشنهاد و خواندن فهرست‌ها ---------- */
@@ -670,6 +908,8 @@
         checkCore(null);
         renderStats(cfg.stats);
         if (cfg.ready) loadList(state.filters.page);
+        loadJobs();
+        state.jobsRefreshTimer = setInterval(loadJobs, 30000);
 
         $("#applyBtn").on("click", applyFilters);
         $("#fQ, #fArtist").on("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); $("#artistSuggest").prop("hidden", true); applyFilters(); } });
@@ -721,6 +961,10 @@
             loadList(1);
             $("html, body").animate({scrollTop: $(".list-card").offset().top - 90}, 300);
         });
+        $("#refreshJobs").on("click", loadJobs);
+        $("#jobList").on("click", ".job-watch", function () { watchJob($(this).attr("data-job"), true); });
+        $("#jobList").on("click", ".job-pause", function () { pauseJob($(this).attr("data-job")); });
+        $("#jobList").on("click", ".job-resume", function () { resumeJob($(this).attr("data-job"), $(this).attr("data-retry") === "1"); });
         $("#sendSelected").on("click", function () {
             if (state.bulkRunning || state.busy) return;
             runBulk(selectedIds(), "مطلب انتخاب‌شده");
@@ -742,26 +986,29 @@
 
         // دسته‌ای
         $("#bulkStop").on("click", function () {
-            if (!state.bulkRunning) return;
-            state.bulkStop = true;
-            $(this).prop("disabled", true).text("بعد از مطلب جاری متوقف می‌شود...");
+            const id = state.bulkJobId;
+            if (!id || !state.bulkRunning) return;
+            $(this).prop("disabled", true).text("درخواست توقف ثبت می‌شود...");
+            pauseJob(id);
         });
+        $("#bulkResume").on("click", function () { resumeJob(state.bulkJobId, $(this).attr("data-retry") === "1"); });
         $("#bulkFinish, #bulkClose").on("click", closeBulk);
-        $("#bulkModal .bulk-modal-backdrop").on("click", function () { if (!state.bulkRunning) closeBulk(); });
-        $(document).on("keydown", function (e) { if (e.key === "Escape" && !state.bulkRunning) closeBulk(); });
+        $("#bulkModal .bulk-modal-backdrop").on("click", closeBulk);
+        $(document).on("keydown", function (e) { if (e.key === "Escape") closeBulk(); });
 
         // همگام‌سازی
         $("#syncBtn").on("click", function () { sync(false); });
         $("#rebuildBtn").on("click", function () { sync(true); });
+        $("#madahiSyncBtn").on("click", syncMadahi);
         $("#diagBtn").on("click", runDiag);
         $("#syncStop").on("click", function () {
             if (!state.syncing) return;
             state.syncStop = true;
-            $(this).prop("disabled", true).text("بعد از فایل جاری متوقف می‌شود...");
+            $(this).prop("disabled", true).text("بعد از مورد جاری متوقف می‌شود...");
         });
 
         window.addEventListener("beforeunload", function (e) {
-            if (state.bulkRunning || state.syncing || state.busy) { e.preventDefault(); e.returnValue = ""; }
+            if (state.syncing || state.busy) { e.preventDefault(); e.returnValue = ""; }
         });
     });
 })(jQuery);

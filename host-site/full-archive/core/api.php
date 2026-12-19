@@ -8,7 +8,7 @@
  * کلیدِ بی‌مقدار (?bmfa_stats یا ?stats) و PATH_INFO (index.php/stats) پذیرفته می‌شود؛ اولین راهی که نام شناخته‌شده‌ای داشته باشد برنده است
  * (مقدار خراب/بی‌معنی در یک راه، راه‌های بعدی را از کار نمی‌اندازد). «action» هنوز به عنوان نام قدیمی قبول است.
  * index.php هم هر درخواستی که bmfa داشته باشد را به همین فایل می‌سپارد (full-archive/index.php?bmfa=stats) — صفحه از همین مسیر استفاده می‌کند.
- * اگر نام عملیات شناخته نشود، پاسخ خطا «lines» دارد: گزارش این‌که درخواست چگونه به PHP رسیده و نسخه‌ی چهار فایل فول آرشیو روی هاست.
+ * اگر نام عملیات شناخته نشود، پاسخ خطا «lines» دارد: گزارش این‌که درخواست چگونه به PHP رسیده و نسخه‌ی فایل‌های فول آرشیو روی هاست.
  *
  * عملیات (GET یا POST):
  *   stats                      آمار فهرست محلی + وضعیت نقشه‌ها
@@ -18,9 +18,14 @@
  *   list     kind,status,artist,q,page,per,sort,id    فهرست صفحه‌بندی‌شده
  *   ids      همان فیلترها (+limit)                    شناسه‌های قابل ارسال فیلتر جاری (برای ارسال دسته‌ای)
  *   artists  q                 جست‌وجوی هنرمند
- *   enrich   slug              (POST) خواندن پنج فهرست هنرمند در سایت مبدأ → نام فارسی و نوع قطعی ردیف‌های او
+ *   enrich   slug              (POST) خواندن فهرست‌های هنرمند در سایت مبدأ → نام فارسی و نوع قطعی ردیف‌های او
+ *   madahi_step page            (POST) خواندن یک صفحه از /genre/religious و ثبت ردیف‌ها با نوع Madahi (بدون ارسال پست)
  *   probe    id                (POST) خواندن صفحه‌ی یک آیتم → نوع واقعی، نام فارسی، کاور (بدون ارسال)
  *   send     id,same_title     (POST) ارسال یک آیتم (تک‌آهنگ → ربات، بقیه → پست‌ساز)؛ نتیجه روی ردیف می‌نشیند
+ *   job_start ids[]             (POST) ساخت صف پایدار (تا ۲۰۰۰ آیتم) و شروع worker مستقل از مرورگر
+ *   jobs / job_status           (POST) فهرست صف‌ها / پیشرفت یک صف؛ status worker قطع‌شده را بازیابی می‌کند
+ *   job_pause / job_resume      (POST) توقف امن بعد از آیتم جاری / ادامه یا تلاش دوباره‌ی خطاها
+ *   job_worker job_id,token     (POST داخلی) پردازش یک checkpoint از صف؛ احراز Basic Auth + token صف
  *   reset    confirm=1         (POST) پاک کردن فهرست محلی
  *   diag                       عیب‌یابی اتصال سرور به سایت مبدأ (نسخه‌ها، جدول‌ها، نتیجه‌ی خواندن نقشه با همه‌ی راه‌ها، یک صفحه‌ی HTML برای مقایسه)
  *   env                        گزارش محیط درخواست (بدون وردپرس): چه چیزی به PHP رسیده، نسخه‌ی فایل‌ها — index.php?bmfa=env یا index.php?env
@@ -29,9 +34,9 @@
  */
 
 // شماره‌ی نسخه‌ی این فایل (index.php آن را از متن فایل می‌خواند؛ باید با bmfa_version() در fullarchive.php یکی باشد)
-define('BMFA_API_VERSION', 5);
-// اصلاحیه‌ی همین نسخه (نسخه‌ی پایه‌ی پشتیبانی از نوع Madahi)
-define('BMFA_API_PATCH', 0);
+define('BMFA_API_VERSION', 7);
+// وصله‌ی ۱: کنترل مبدأ برای درخواست‌های نوشتنی؛ job_worker با Basic Auth و token صف محافظت می‌شود
+define('BMFA_API_PATCH', 1);
 
 /**
  * مسیرها — یک بار محاسبه و در static نگه داشته می‌شوند. چرا نه متغیر سراسری؟ بعد از require وردپرس، هر افزونه/قالب می‌تواند متغیرهای سراسری
@@ -187,9 +192,22 @@ function bmfa_in($key, $default = '') {
     return $default;
 }
 
+/** مقدار آرایه‌ای، فقط از بدنه‌ی JSON/فرم معتبر — برای شناسه‌های صف */
+function bmfa_array_in($key) {
+    $body = bmfa_body();
+    if (array_key_exists($key, $body)) {
+        return is_array($body[$key]) ? $body[$key] : [];
+    }
+    if (isset($_POST[$key]) && is_array($_POST[$key])) {
+        return $_POST[$key];
+    }
+    $form = bmfa_form();
+    return isset($form[$key]) && is_array($form[$key]) ? $form[$key] : [];
+}
+
 /** همه‌ی عملیات‌های شناخته‌شده */
 function bmfa_actions() {
-    return ['stats', 'plan', 'step', 'finish', 'list', 'ids', 'artists', 'enrich', 'probe', 'send', 'reset', 'diag', 'env'];
+    return ['stats', 'plan', 'step', 'finish', 'list', 'ids', 'artists', 'enrich', 'madahi_step', 'probe', 'send', 'jobs', 'job_start', 'job_status', 'job_pause', 'job_resume', 'job_worker', 'reset', 'diag', 'env'];
 }
 
 /** نام عملیات را فقط با حروف کوچک لاتین و _ نگه می‌دارد (عمداً بدون PCRE، تا اگر preg روی هاست خراب بود این‌جا نشکند) */
@@ -362,13 +380,14 @@ function bmfa_marker_version($src, $needle) {
     return (int) $num;
 }
 
-/** وضعیت چهار فایل فول آرشیو روی هاست (اندازه، زمان تغییر، نسخه‌ی داخل متن) — تا «کدام فایل جایگزین نشده» معلوم شود */
+/** وضعیت فایل‌های فول آرشیو روی هاست (اندازه، زمان تغییر، نسخه‌ی داخل متن) — تا «کدام فایل جایگزین نشده» معلوم شود */
 function bmfa_file_lines() {
     $base  = dirname(__DIR__);
     $files = [
         'index.php'            => [$base . '/index.php', '$bmfa_expect'],
         'core/api.php'         => [__FILE__, "define('BMFA_API_VERSION'"],
         'core/fullarchive.php' => [__DIR__ . '/fullarchive.php', 'function bmfa_version()'],
+        'core/jobs.php'        => [__DIR__ . '/jobs.php', 'function bmfa_jobs_version()'],
         'assets/app.js'        => [$base . '/assets/app.js', 'BMFA_APP_VERSION'],
     ];
     $lines = [];
@@ -454,7 +473,82 @@ function bmfa_env_lines() {
 $bmfa_res = bmfa_resolve_action();
 $action   = $bmfa_res['action'];
 $is_post  = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
-$writes   = ['plan', 'step', 'finish', 'enrich', 'probe', 'send', 'reset'];
+$writes   = ['plan', 'step', 'finish', 'enrich', 'madahi_step', 'probe', 'send', 'jobs', 'job_start', 'job_status', 'job_pause', 'job_resume', 'job_worker', 'reset'];
+
+/** Browser write requests are checked against the complete origin tuple (scheme, host, port). */
+function bmfa_origin_key_from_url($url, $allow_path = false) {
+    $parts = @parse_url(trim((string) $url));
+    if (!is_array($parts) || empty($parts['host']) || empty($parts['scheme'])
+        || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])) {
+        return '';
+    }
+    $scheme = strtolower((string) $parts['scheme']);
+    if (!in_array($scheme, ['http', 'https'], true)) {
+        return '';
+    }
+    $path = isset($parts['path']) ? (string) $parts['path'] : '';
+    if (!$allow_path && (($path !== '' && $path !== '/') || isset($parts['query']))) {
+        return '';
+    }
+    $host = strtolower((string) $parts['host']);
+    if ($host === '' || preg_match('/[\\x00-\\x20]/', $host)) {
+        return '';
+    }
+    $port = isset($parts['port']) ? (int) $parts['port'] : ($scheme === 'https' ? 443 : 80);
+    if ($port < 1 || $port > 65535) {
+        return '';
+    }
+    return $scheme . '|' . $host . '|' . $port;
+}
+
+function bmfa_request_origin_key() {
+    $host_header = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
+    if ($host_header === '' || strpos($host_header, ',') !== false) {
+        return '';
+    }
+    $scheme = '';
+    if (!empty($_SERVER['HTTPS']) && !in_array(strtolower((string) $_SERVER['HTTPS']), ['off', '0'], true)) {
+        $scheme = 'https';
+    } else {
+        // Reverse proxies should overwrite X-Forwarded-Proto with one trusted scheme value.
+        $forwarded = strtolower(trim((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')));
+        if (in_array($forwarded, ['http', 'https'], true)) {
+            $scheme = $forwarded;
+        }
+    }
+    if ($scheme === '') {
+        $request_scheme = strtolower(trim((string) ($_SERVER['REQUEST_SCHEME'] ?? '')));
+        if (in_array($request_scheme, ['http', 'https'], true)) {
+            $scheme = $request_scheme;
+        }
+    }
+    if ($scheme === '') {
+        $scheme = (int) ($_SERVER['SERVER_PORT'] ?? 0) === 443 ? 'https' : 'http';
+    }
+    return bmfa_origin_key_from_url($scheme . '://' . $host_header, false);
+}
+
+function bmfa_write_request_is_same_origin($action) {
+    $request_origin = bmfa_request_origin_key();
+    if ($request_origin === '') {
+        return false;
+    }
+    if (!empty($_SERVER['HTTP_ORIGIN'])) {
+        $origin = bmfa_origin_key_from_url((string) $_SERVER['HTTP_ORIGIN'], false);
+        return $origin !== '' && hash_equals($request_origin, $origin);
+    }
+    if (!empty($_SERVER['HTTP_REFERER'])) {
+        $referer = bmfa_origin_key_from_url((string) $_SERVER['HTTP_REFERER'], true);
+        return $referer !== '' && hash_equals($request_origin, $referer);
+    }
+    // Legacy/browser fallback: JSON plus a non-simple action header cannot be submitted by a plain cross-site form.
+    $header_action = strtolower(trim((string) ($_SERVER['HTTP_X_BMFA_ACTION'] ?? '')));
+    if ($header_action !== strtolower((string) $action)) {
+        return false;
+    }
+    $content_type = trim((string) ($_SERVER['CONTENT_TYPE'] ?? ($_SERVER['HTTP_CONTENT_TYPE'] ?? '')));
+    return preg_match('/^application\\/json(?:\\s*;|$)/i', $content_type) === 1;
+}
 
 if ($action === 'env') { // گزارش محیط درخواست — پیش از وردپرس، تا همیشه جواب بدهد
     bmfa_json(['status' => 'ok', 'action' => $action, 'via' => $bmfa_res['source'], 'version' => BMFA_API_VERSION, 'patch' => BMFA_API_PATCH, 'lines' => bmfa_env_lines()]);
@@ -465,6 +559,10 @@ if (!in_array($action, bmfa_actions(), true)) {
 }
 if (in_array($action, $writes, true) && !$is_post) {
     bmfa_fail('method', 'این عملیات فقط با POST انجام می‌شود.');
+}
+// job_worker is server-to-server, not a browser write: bm_require_auth() ran above and bmfa_job_process_one() validates its job token.
+if (in_array($action, $writes, true) && $action !== 'job_worker' && !bmfa_write_request_is_same_origin($action)) {
+    bmfa_fail('origin', 'درخواست تغییردهنده باید از همین سایت باشد؛ صفحه را از فول آرشیو باز کنید و دوباره تلاش کنید.');
 }
 
 /* ---- وردپرس + کتابخانه‌ها (همان ترتیب archive/core/script.php) ---- */
@@ -485,6 +583,14 @@ if (bmfa_boot()['has_postsaz']) {
 }
 require_once bmfa_boot()['bot'] . '/send.php';
 require_once __DIR__ . '/fullarchive.php';
+$bmfa_jobs_actions = ['jobs', 'job_start', 'job_status', 'job_pause', 'job_resume', 'job_worker'];
+$bmfa_jobs_request_action = bmfa_resolve_action()['action'];
+if (in_array($bmfa_jobs_request_action, $bmfa_jobs_actions, true) && !is_file(__DIR__ . '/jobs.php')) {
+    bmfa_fail('setup', 'core/jobs.php پیدا نشد؛ فایل صف پس‌زمینه را کنار core/fullarchive.php بارگذاری کنید.');
+}
+if (is_file(__DIR__ . '/jobs.php')) {
+    require_once __DIR__ . '/jobs.php';
+}
 
 /*
  * از این‌جا به بعد به متغیرهای سراسریِ پیش از وردپرس تکیه نمی‌کنیم: نام عملیات دوباره از حافظه‌ی خودِ تابع (static) خوانده می‌شود.
@@ -500,6 +606,9 @@ if (!array_key_exists('action', $GLOBALS)) {
 
 if (!bmfa_install() && $bmfa_action !== 'diag') {
     bmfa_fail('db', 'جدول‌های فول آرشیو ساخته نشد (دسترسی CREATE TABLE کاربر دیتابیس را بررسی کنید).' . (!empty($wpdb->last_error) ? ' خطای دیتابیس: ' . $wpdb->last_error : ''));
+}
+if (in_array($bmfa_action, $bmfa_jobs_actions, true) && (!function_exists('bmfa_jobs_install') || !bmfa_jobs_install())) {
+    bmfa_fail('db', 'جدول‌های صف پس‌زمینه ساخته نشد (دسترسی CREATE TABLE کاربر دیتابیس را بررسی کنید).' . (!empty($wpdb->last_error) ? ' خطای دیتابیس: ' . $wpdb->last_error : ''));
 }
 
 /** فیلترهای فهرست از ورودی */
@@ -588,6 +697,27 @@ switch ($bmfa_action) {
         bmfa_json(['status' => 'ok', 'artists' => bmfa_artists(bmfa_in('q', ''), 30)]);
         // no break
 
+    case 'madahi_step':
+        $page = (int) bmfa_in('page', '1');
+        if ($page < 1 || $page > 250) {
+            bmfa_fail('input', 'شماره‌ی صفحه باید بین ۱ و ۲۵۰ باشد.');
+        }
+        $step = bmfa_madahi_page_step($page);
+        if (!$step['ok']) {
+            bmfa_fail('source', $step['error'], ['page' => $page]);
+        }
+        bmfa_json([
+            'status'    => 'ok',
+            'page'      => $page,
+            'done'      => (bool) $step['done'],
+            'count'     => (int) $step['count'],
+            'new'       => (int) $step['new'],
+            'updated'   => (int) $step['updated'],
+            'signature' => (string) $step['signature'],
+            'message'   => $step['done'] ? 'پایان آرشیو' : ('صفحه‌ی ' . $page . ' خوانده شد'),
+        ]);
+        // no break
+
     case 'enrich':
         $slug = strtolower(trim(bmfa_in('slug', '')));
         $en   = bmfa_enrich_artist($slug);
@@ -656,18 +786,134 @@ switch ($bmfa_action) {
         bmfa_json($result);
         // no break
 
+    case 'jobs':
+        bmfa_json(['status' => 'ok', 'jobs' => bmfa_jobs_recent(20, true)]);
+        // no break
+
+    case 'job_start':
+        ignore_user_abort(true); // فقط ثبت صف/راه‌اندازی؛ هر آهنگ در workerهای مستقل checkpoint می‌شود
+        $requested_ids = bmfa_array_in('ids');
+        $created = bmfa_job_create($requested_ids, bmfa_in('same_title', '0') === '1');
+        if (empty($created['ok'])) {
+            bmfa_fail('queue', (string) ($created['message'] ?? 'ساخت صف ناموفق بود.'));
+        }
+        $dispatch = bmfa_job_dispatch((int) $created['job_id'], (string) $created['token']);
+        if (empty($dispatch['ok'])) {
+            bmfa_job_set_error((int) $created['job_id'], (string) $dispatch['message']);
+        }
+        bmfa_jobs_schedule_tick(5);
+        bmfa_json([
+            'status'       => 'ok',
+            'job'          => bmfa_job_json((int) $created['job_id'], !empty($dispatch['ok'])),
+            'ignored'      => (int) $created['ignored'],
+            'dispatch_ok'  => !empty($dispatch['ok']),
+            'message'      => !empty($dispatch['ok'])
+                ? 'صف در دیتابیس ذخیره شد و پردازش سمت سرور آغاز شد.'
+                : 'صف در دیتابیس ذخیره شد؛ راه‌اندازی loopback ناموفق بود و صفحه‌ی وضعیت/ WP-Cron می‌تواند آن را بازیابی کند: ' . (string) $dispatch['message'],
+        ]);
+        // no break
+
+    case 'job_status':
+        $job_id = (int) bmfa_in('job_id', '0');
+        $job = $job_id > 0 ? bmfa_job_status($job_id, true) : null;
+        if (!$job) {
+            bmfa_fail('input', 'شناسه‌ی صف معتبر نیست یا صف پیدا نشد.');
+        }
+        $issues = bmfa_job_issues($job_id, 100);
+        bmfa_json(['status' => 'ok', 'job' => $job, 'issues' => $issues['items'], 'issues_total' => $issues['total'], 'issues_truncated' => $issues['truncated']]);
+        // no break
+
+    case 'job_pause':
+        $paused = bmfa_job_pause((int) bmfa_in('job_id', '0'));
+        if (empty($paused['ok'])) {
+            bmfa_fail('queue', (string) $paused['message']);
+        }
+        bmfa_json(['status' => 'ok', 'job' => $paused['job'], 'message' => 'توقف پس از پایان آیتم جاری ثبت شد.']);
+        // no break
+
+    case 'job_resume':
+        $resumed = bmfa_job_resume((int) bmfa_in('job_id', '0'), bmfa_in('retry_failed', '0') === '1');
+        if (empty($resumed['ok'])) {
+            bmfa_fail('queue', (string) $resumed['message']);
+        }
+        bmfa_json([
+            'status'      => 'ok',
+            'job'         => $resumed['job'],
+            'dispatch_ok' => !empty($resumed['dispatched']),
+            'message'     => !empty($resumed['dispatch_message']) ? (string) $resumed['dispatch_message'] : 'صف برای ادامه به worker داده شد.',
+        ]);
+        // no break
+
+    case 'job_worker':
+        ignore_user_abort(true);
+        $job_id = (int) bmfa_in('job_id', '0');
+        $token  = trim(bmfa_in('token', ''));
+        $work = bmfa_job_process_one($job_id, $token, false);
+        if (empty($work['ok'])) {
+            bmfa_fail('worker', (string) ($work['message'] ?? 'اجرای worker ناموفق بود.'));
+        }
+        $dispatch_ok = false;
+        $dispatch_message = '';
+        if (!empty($work['more'])) {
+            $job_row = bmfa_job_row($job_id);
+            if ($job_row && in_array((string) $job_row->status, ['queued', 'running'], true)) {
+                $dispatch = bmfa_job_dispatch($job_id, $token);
+                $dispatch_ok = !empty($dispatch['ok']);
+                $dispatch_message = (string) ($dispatch['message'] ?? '');
+                if (!$dispatch_ok) {
+                    bmfa_job_set_error($job_id, $dispatch_message);
+                }
+                bmfa_jobs_schedule_tick(10);
+            }
+        }
+        bmfa_jobs_sync_active_flag(false);
+        $worker_active = $dispatch_ok ? true : null;
+        bmfa_json([
+            'status'          => 'ok',
+            'processed'       => !empty($work['processed']),
+            'busy'            => !empty($work['busy']),
+            'dispatch_ok'     => $dispatch_ok,
+            'dispatch_message'=> $dispatch_message,
+            'job'             => bmfa_job_json($job_id, $worker_active),
+        ]);
+        // no break
+
     case 'reset':
         if (bmfa_in('confirm', '0') !== '1') {
             bmfa_fail('input', 'برای پاک کردن فهرست، confirm=1 لازم است.');
         }
-        bmfa_reset();
+        $reset_error = '';
+        if (function_exists('bmfa_jobs_install')) {
+            if (!bmfa_jobs_install()) {
+                bmfa_fail('db', 'پیش از پاک کردن فهرست، وضعیت صف پایدار قابل بررسی نیست؛ جدول‌های صف ساخته نشدند.');
+            }
+            $reset_lock = bmfa_jobs_create_lock_acquire();
+            if ($reset_lock === '') {
+                bmfa_fail('queue', 'قفل ایمن صف برای پاک‌کردن فهرست گرفته نشد؛ دوباره تلاش کنید.');
+            }
+            try {
+                $open_job = (int) $wpdb->get_var("SELECT id FROM " . bmfa_jobs_table() . " WHERE status IN ('queued', 'running', 'paused') ORDER BY id DESC LIMIT 1");
+                if ($open_job > 0) {
+                    $reset_error = 'فهرست در زمان فعال یا متوقف بودن صف ' . $open_job . ' پاک نمی‌شود؛ ابتدا صف را کامل کنید یا متوقف نگه دارید.';
+                } else {
+                    bmfa_reset();
+                }
+            } finally {
+                bmfa_job_lock_release($reset_lock);
+            }
+        } else {
+            bmfa_reset();
+        }
+        if ($reset_error !== '') {
+            bmfa_fail('queue', $reset_error);
+        }
         bmfa_install();
         bmfa_json(['status' => 'ok', 'stats' => bmfa_stats()]);
         // no break
 
     case 'diag':
         $diag = bmfa_diag();
-        // اول: نام عملیات از کدام راه رسید + هم‌نسخه بودن چهار فایل روی هاست (تا مشکل انتقال/آپلود همین‌جا دیده شود)
+        // اول: نام عملیات از کدام راه رسید + هم‌نسخه بودن فایل‌های فول آرشیو روی هاست (تا مشکل انتقال/آپلود همین‌جا دیده شود)
         $in   = bmfa_resolve_action();
         $head = [['label' => 'ورودی', 'text' => 'نام عملیات از «' . $in['source'] . '» خوانده شد' . ($in['odd'] ? ' — در این راه‌ها مقدار بی‌معنی رسیده بود: ' . implode('، ', array_keys($in['odd'])) . ' (اگر همیشه این‌طور است، هاست مقدار پارامترها را خراب می‌کند؛ صفحه با راه‌های دیگر کار می‌کند)' : ' (' . count($in['candidates']) . ' راه رسید)'), 'state' => $in['odd'] ? 'warn' : 'ok']];
         if ($bmfa_clobbered !== null) {

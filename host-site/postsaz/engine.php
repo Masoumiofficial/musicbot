@@ -707,7 +707,7 @@ function ps_switch_user() {
 }
 
 function ps_insert_draft($author_id, $title, $slug, $content) {
-    return wp_insert_post([
+    $post_data = [
         'post_author'    => $author_id,
         'post_status'    => 'draft',
         'post_type'      => 'post',
@@ -716,7 +716,28 @@ function ps_insert_draft($author_id, $title, $slug, $content) {
         'post_content'   => $content,
         'comment_status' => 'open',
         'ping_status'    => 'closed',
-    ], true);
+    ];
+    if (!empty($GLOBALS['bm_source_import_url'])) {
+        $source_url = esc_url_raw((string) $GLOBALS['bm_source_import_url']);
+        $post_data['meta_input'] = ['_bm_source_url' => $source_url];
+        if (function_exists('bm_source_identity')) {
+            $source_key = bm_source_identity($source_url);
+            if ($source_key !== '') {
+                $post_data['meta_input']['_bm_source_key'] = $source_key;
+            }
+        }
+    }
+    $post_id = wp_insert_post($post_data, true);
+    // هنگام واردکردن منبع از bot/media.php، نشانگر را پیش از انتقال فایل‌های طولانی ثبت کن؛
+    // اگر worker/cron قطع شد، اجرای دوباره همان منبع را پیدا می‌کند و پست تکراری نمی‌سازد.
+    if (!is_wp_error($post_id) && $post_id && !empty($GLOBALS['bm_source_import_url'])) {
+        $source_url = (string) $GLOBALS['bm_source_import_url'];
+        update_post_meta((int) $post_id, '_bm_source_url', esc_url_raw($source_url));
+        if (function_exists('bm_source_identity')) {
+            update_post_meta((int) $post_id, '_bm_source_key', bm_source_identity($source_url));
+        }
+    }
+    return $post_id;
 }
 
 function ps_apply_seo($post_id, $title, $description, array $keywords) {

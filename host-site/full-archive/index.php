@@ -46,7 +46,7 @@ require_once $bm_wp_load;
 require_once __DIR__ . '/core/fullarchive.php';
 
 /* ---- هم‌نسخه بودن فایل‌های پوشه‌ی core (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شده باشند) ---- */
-$bmfa_expect     = 5; // باید با bmfa_version() در core/fullarchive.php و BMFA_API_VERSION در core/api.php یکی باشد
+$bmfa_expect     = 7; // باید با نسخه‌های core/fullarchive.php، core/jobs.php، core/api.php و assets/app.js یکی باشد
 $bmfa_lib_ver    = function_exists('bmfa_version') ? (int) bmfa_version() : 1;
 $bmfa_api_file   = __DIR__ . '/core/api.php';
 $bmfa_api_src    = is_file($bmfa_api_file) ? (string) @file_get_contents($bmfa_api_file) : '';
@@ -57,6 +57,16 @@ if (!is_file($bmfa_api_file)) {
 } else {
     $bmfa_api_ver = preg_match('/BMFA_API_VERSION\'\s*,\s*(\d+)/', $bmfa_api_src, $bmfa_m) ? (int) $bmfa_m[1] : 1;
 }
+$bmfa_jobs_file = __DIR__ . '/core/jobs.php';
+$bmfa_jobs_src = is_file($bmfa_jobs_file) ? (string) @file_get_contents($bmfa_jobs_file) : '';
+$bmfa_jobs_ver = $bmfa_jobs_src === ''
+    ? 0
+    : (preg_match('/function bmfa_jobs_version\(\)\s*\{\s*return\s+(\d+)/', $bmfa_jobs_src, $bmfa_jm) ? (int) $bmfa_jm[1] : 1);
+$bmfa_app_file = __DIR__ . '/assets/app.js';
+$bmfa_app_src = is_file($bmfa_app_file) ? (string) @file_get_contents($bmfa_app_file) : '';
+$bmfa_app_ver = $bmfa_app_src === ''
+    ? 0
+    : (preg_match('/BMFA_APP_VERSION\s+(\d+)/', $bmfa_app_src, $bmfa_am) ? (int) $bmfa_am[1] : 1);
 $bmfa_core_stale = [];
 if ($bmfa_lib_ver < $bmfa_expect) {
     $bmfa_core_stale[] = 'core/fullarchive.php (نسخه ' . $bmfa_lib_ver . ')';
@@ -64,8 +74,16 @@ if ($bmfa_lib_ver < $bmfa_expect) {
 if ($bmfa_api_ver < $bmfa_expect) {
     $bmfa_core_stale[] = $bmfa_api_ver === 0 ? 'core/api.php (پیدا نشد!)' : 'core/api.php (نسخه ' . $bmfa_api_ver . ')';
 }
+if ($bmfa_jobs_ver < $bmfa_expect) {
+    $bmfa_core_stale[] = $bmfa_jobs_ver === 0 ? 'core/jobs.php (پیدا نشد!)' : 'core/jobs.php (نسخه ' . $bmfa_jobs_ver . ')';
+}
+if ($bmfa_app_ver < $bmfa_expect) {
+    $bmfa_core_stale[] = $bmfa_app_ver === 0 ? 'assets/app.js (پیدا نشد!)' : 'assets/app.js (نسخه ' . $bmfa_app_ver . ')';
+}
 
 $bmfa_postsaz = is_file(dirname(__DIR__) . '/postsaz/engine.php') && is_file(dirname(__DIR__) . '/postsaz/config.php') && is_file($bm_bot_dir . '/media.php');
+$bmfa_mu_worker_file = (defined('WPMU_PLUGIN_DIR') ? WPMU_PLUGIN_DIR : dirname(__DIR__) . '/wp-content/mu-plugins') . '/bmfa-fullarchive-worker.php';
+$bmfa_mu_worker_ready = is_file($bmfa_mu_worker_file);
 $bmfa_ready   = bmfa_install();
 $bmfa_stats   = $bmfa_ready ? bmfa_stats() : null;
 $bmfa_kinds   = bmfa_kinds();
@@ -77,7 +95,7 @@ $bmfa_kinds   = bmfa_kinds();
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b1324">
 <title>فول آرشیو — همه‌ی آثار سایت مبدأ</title>
-<link href="assets/style.css" rel="stylesheet" type="text/css">
+<link href="assets/style.css?v=<?php echo (int) $bmfa_expect; ?>" rel="stylesheet" type="text/css">
 <script src="assets/jquery.js"></script>
 <script>
 window.bmfaConfig = <?php echo wp_json_encode([
@@ -120,10 +138,11 @@ window.bmfaConfig = <?php echo wp_json_encode([
             <span class="eyebrow">FULL ARCHIVE</span>
             <h1>فول آرشیو — همه‌ی آثار سایت مبدأ</h1>
             <p>فهرست کامل پست‌های سایت مبدأ (تک‌آهنگ، موزیک ویدیو، آلبوم، پادکست، ریمیکس، مداحی/نوحه) از نقشه‌ی سایت آن خوانده و این‌جا نگه داشته می‌شود؛
-               هر پست را می‌توانید تکی یا دسته‌ای به سایت خودتان بفرستید. تک‌آهنگ‌ها با ربات و مداحی، ویدیو، آلبوم، پادکست و ریمیکس با موتور پست‌ساز ثبت می‌شوند.</p>
+               آرشیو مداحیِ <b>religious</b> هم صفحه‌به‌صفحه از خودِ دسته کامل می‌شود. خواندن آرشیو فقط ردیف‌های محلی را می‌سازد/به‌روز می‌کند و هیچ پستی را منتشر نمی‌کند.</p>
             <div class="hero-actions">
                 <button type="button" class="hero-btn primary" id="syncBtn"><i>⟳</i> به‌روزرسانی فهرست</button>
                 <button type="button" class="hero-btn" id="rebuildBtn" title="همه‌ی فایل‌های نقشه دوباره خوانده می‌شوند (وضعیت ارسال‌ها حفظ می‌شود)"><i>⚙</i> خواندن کامل از نو</button>
+                <button type="button" class="hero-btn ghost" id="madahiSyncBtn" title="صفحه‌های /genre/religious/page/n را می‌خواند و ردیف‌ها را با نوع مداحی به فهرست محلی می‌افزاید؛ هیچ پستی ارسال یا منتشر نمی‌شود"><i>☾</i> خواندن آرشیو مداحی</button>
                 <button type="button" class="hero-btn ghost" id="diagBtn" title="اگر نقشه خوانده نمی‌شود: بررسی اتصال سرور به سایت مبدأ با گزارش دقیق"><i>⌕</i> عیب‌یابی اتصال</button>
                 <span class="hero-note" id="syncNote"></span>
             </div>
@@ -135,8 +154,8 @@ window.bmfaConfig = <?php echo wp_json_encode([
     <div class="info-card danger-card">
         <span class="info-dot red"></span>
         <div>
-            <strong>فایل‌های پوشه‌ی core روی هاست قدیمی‌اند: <?php echo esc_html(implode(' و ', $bmfa_core_stale)); ?> — نسخه‌ی لازم: <?php echo (int) $bmfa_expect; ?></strong>
-            <small>این صفحه (index.php و assets) جدید است ولی فایل‌های داخل پوشه‌ی <b>full-archive/core/</b> جایگزین نشده‌اند؛ تا وقتی هر دو فایل <b>core/api.php</b> و <b>core/fullarchive.php</b> با نسخه‌ی جدید عوض نشوند، «به‌روزرسانی فهرست» و «عیب‌یابی اتصال» درست کار نمی‌کنند. فایل‌ها را دقیقاً داخل پوشه‌ی core (نه کنار index.php) آپلود کنید و صفحه را با Ctrl+F5 باز کنید.</small>
+            <strong>فایل‌های فول آرشیو روی هاست هم‌نسخه نیستند: <?php echo esc_html(implode(' و ', $bmfa_core_stale)); ?> — نسخه‌ی لازم: <?php echo (int) $bmfa_expect; ?></strong>
+            <small>نسخه‌های صفحه و فایل‌های Full Archive با هم تطبیق ندارند؛ فایل‌های قدیمی را در مسیر دقیق خود (core/ یا assets/) جایگزین کنید. تا آپلود کامل، به‌روزرسانی فهرست، عیب‌یابی اتصال یا صف پایدار ممکن است درست کار نکنند؛ سپس صفحه را با Ctrl+F5 باز کنید.</small>
         </div>
     </div>
     <?php endif; ?>
@@ -150,6 +169,12 @@ window.bmfaConfig = <?php echo wp_json_encode([
     <div class="info-card warn-card">
         <span class="info-dot amber"></span>
         <div><strong>موتور پست‌ساز پیدا نشد</strong><small>پوشه‌ی postsaz (و bot/media.php) کنار این پوشه نیست؛ فقط تک‌آهنگ‌ها (مسیر ربات) ارسال می‌شوند و موزیک ویدیو / آلبوم / پادکست / ریمیکس با خطای «setup» رد می‌شوند.</small></div>
+    </div>
+    <?php endif; ?>
+    <?php if (!$bmfa_mu_worker_ready) : ?>
+    <div class="info-card warn-card">
+        <span class="info-dot amber"></span>
+        <div><strong>بازیابی خودکار صف فعال نیست</strong><small>worker غیرمسدودکننده صف را مستقل از مرورگر اجرا می‌کند؛ برای بازیابی WP-Cron پس از قطع worker، فایل <b>bmfa-fullarchive-worker.php</b> را در <b>wp-content/mu-plugins/</b> قرار دهید و WP-Cron یا cron سرور را فعال نگه دارید. برای اجرای خودکار تک‌آهنگ‌ها از WP-Cron، مقدار <b>BM_AUTH_PASS</b> را در <b>wp-config.php</b> تعریف کنید؛ در غیر این صورت با ورود معتبر دوباره صفحه‌ی فول آرشیو را باز کنید تا صف ادامه یابد.</small></div>
     </div>
     <?php endif; ?>
 
@@ -194,6 +219,18 @@ window.bmfaConfig = <?php echo wp_json_encode([
         </div>
     </section>
     <div class="kind-chips" id="kindChips"></div>
+
+    <section class="queue-card" id="queueCard">
+        <div class="queue-head">
+            <div>
+                <span class="panel-kicker">BACKGROUND QUEUE</span>
+                <h2>پردازش‌های پس‌زمینه</h2>
+                <p>صف‌ها روی سرور ذخیره می‌شوند؛ بستن تب یا قطع اینترنت ارسال را متوقف نمی‌کند. از این‌جا پیشرفت را ببینید و صف متوقف/قطع‌شده را ادامه دهید.</p>
+            </div>
+            <button type="button" class="queue-refresh" id="refreshJobs">⟳ تازه‌سازی صف‌ها</button>
+        </div>
+        <div class="job-list" id="jobList"><div class="job-empty">در حال خواندن صف‌ها...</div></div>
+    </section>
 
     <section class="filter-card">
         <div class="filter-row">
@@ -319,7 +356,7 @@ window.bmfaConfig = <?php echo wp_json_encode([
         <div class="bulk-modal-icon">⇧</div>
         <div class="bulk-modal-kicker">BULK SEND</div>
         <h3 id="bulkTitle">در حال ارسال مطالب</h3>
-        <p id="bulkStatus">لطفاً تا پایان عملیات این پنجره را نبندید.</p>
+        <p id="bulkStatus">صف روی سرور ذخیره می‌شود؛ بستن پنجره یا قطع اینترنت پردازش را متوقف نمی‌کند.</p>
         <div class="bulk-progress"><div class="bulk-progress-bar" id="bulkBar"></div></div>
         <div class="bulk-progress-meta">
             <strong id="bulkPercent">0%</strong>
@@ -331,6 +368,7 @@ window.bmfaConfig = <?php echo wp_json_encode([
             <span class="exists"><b id="bulkExists">0</b> تکراری</span>
             <span class="skip"><b id="bulkSkipped">0</b> رد شد</span>
             <span class="error"><b id="bulkFail">0</b> خطا</span>
+            <span class="warn"><b id="bulkWarn">0</b> هشدار</span>
         </div>
         <div class="bulk-failed" id="bulkFailed" hidden>
             <strong>ثبت‌نشده‌ها و دلیل:</strong>
@@ -338,11 +376,12 @@ window.bmfaConfig = <?php echo wp_json_encode([
         </div>
         <button type="button" class="bulk-stop" id="bulkStop">توقف بعد از مطلب جاری</button>
         <div class="bulk-buttons">
-            <button type="button" class="bulk-finish" id="bulkFinish" hidden>بستن و پایان</button>
+            <button type="button" class="bulk-finish" id="bulkResume" hidden>ادامه‌ی صف</button>
+            <button type="button" class="bulk-finish" id="bulkFinish" hidden>بستن</button>
         </div>
     </div>
 </div>
 
-<script src="assets/app.js"></script>
+<script src="assets/app.js?v=<?php echo (int) $bmfa_expect; ?>"></script>
 </body>
 </html>
