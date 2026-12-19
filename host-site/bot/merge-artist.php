@@ -70,6 +70,8 @@ if ($taxonomy === '') {
 if ($from_id <= 0 || $to_id <= 0) {
     echo '<p>شناسه‌ی ترم مبدأ و مقصد را در آدرس بدهید: <code>merge-artist.php?from=315&amp;to=314</code></p>';
     echo '<p><small>from = ترمی که باید خالی و حذف شود (مثلاً «محمد رضا شجریان»)، to = ترمی که باید بماند (مثلاً «محمدرضا شجریان»). شناسه‌ها را از پیشخوان → هنرمندان (ستون آدرس، tag_ID) بردارید.</small></p>';
+    $rename_url = 'rename-artist.php?slug=amir-tataloo&name=' . rawurlencode('امیر تتلو');
+    echo '<p><small>اگر فقط می‌خواهید نام یک ترم را درست کنید و نامک و اتصال پست‌ها حفظ شود، از <a href="' . bmm_h($rename_url) . '">ابزار تغییر نام یک ترم</a> استفاده کنید؛ این صفحه برای ادغام دو ترم است.</small></p>';
     echo '</div></body></html>';
     exit;
 }
