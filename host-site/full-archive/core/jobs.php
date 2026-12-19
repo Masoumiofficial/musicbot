@@ -12,7 +12,7 @@ if (!defined('ABSPATH')) {
 
 if (!function_exists('bmfa_jobs_table')) {
     function bmfa_jobs_version() {
-        return 7;
+        return 8;
     }
 
     function bmfa_jobs_table() {
@@ -728,7 +728,7 @@ if (!function_exists('bmfa_jobs_table')) {
         }
         $counts = bmfa_job_counts($job_id);
         if ($worker_active === null) {
-            $worker_active = in_array((string) $job->status, ['queued', 'running'], true) ? bmfa_job_worker_active($job_id) : false;
+            $worker_active = in_array((string) $job->status, ['queued', 'running', 'paused'], true) ? bmfa_job_worker_active($job_id) : false;
         }
         $current = null;
         if ((int) $job->current_source > 0) {
@@ -770,6 +770,124 @@ if (!function_exists('bmfa_jobs_table')) {
             'worker_active' => (bool) $worker_active,
             'can_resume'    => (bool) $can_resume,
         ];
+    }
+
+    /** فهرست صفحه‌بندی‌شده‌ی آهنگ‌های منتظر/در حال پردازش یک صف. */
+    function bmfa_job_queue_items($job_id, $page = 1, $per = 50) {
+        global $wpdb;
+        $job_id = (int) $job_id;
+        if ($job_id < 1 || !bmfa_job_row($job_id)) {
+            return ['ok' => false, 'message' => 'صف پیدا نشد.'];
+        }
+        $page = max(1, (int) $page);
+        $per = max(1, min(100, (int) $per));
+        $counts = bmfa_job_counts($job_id);
+        $total = (int) $counts['queued'] + (int) $counts['processing'];
+        $pages = max(1, (int) ceil($total / $per));
+        $page = min($page, $pages);
+        $offset = ($page - 1) * $per;
+        $rows = (array) $wpdb->get_results($wpdb->prepare(
+            "SELECT i.id, i.seq, i.source_id, i.status, a.artist, a.song, a.slug
+             FROM " . bmfa_job_items_table() . " i
+             LEFT JOIN " . bmfa_table() . " a ON a.source_id = i.source_id
+             WHERE i.job_id = %d AND i.status IN ('queued', 'processing')
+             ORDER BY i.seq ASC LIMIT %d OFFSET %d",
+            $job_id,
+            $per,
+            $offset
+        ));
+        if (!empty($wpdb->last_error)) {
+            return ['ok' => false, 'message' => 'خواندن آهنگ‌های صف ناموفق بود: ' . (string) $wpdb->last_error];
+        }
+        $items = [];
+        foreach ($rows as $row) {
+            $source_id = (int) $row->source_id;
+            $title = trim((string) $row->artist . ' – ' . (string) $row->song, ' –');
+            if ($title === '') {
+                $title = (string) $row->slug;
+            }
+            if ($title === '') {
+                $title = '#' . $source_id;
+            }
+            $items[] = [
+                'id'        => (int) $row->id,
+                'seq'       => (int) $row->seq,
+                'source_id' => $source_id,
+                'status'    => (string) $row->status,
+                'title'     => $title,
+            ];
+        }
+        return [
+            'ok'         => true,
+            'job_id'     => $job_id,
+            'items'      => $items,
+            'total'      => $total,
+            'queued'     => (int) $counts['queued'],
+            'processing' => (int) $counts['processing'],
+            'page'       => $page,
+            'per'        => $per,
+            'pages'      => $pages,
+        ];
+    }
+
+    /** کنار گذاشتن امن یک آهنگ منتظر؛ worker فعال قفل را نگه می‌دارد و آیتم جاری حذف‌پذیر نیست. */
+    function bmfa_job_skip_item($job_id, $item_id) {
+        global $wpdb;
+        $job_id = (int) $job_id;
+        $item_id = (int) $item_id;
+        if ($job_id < 1 || $item_id < 1) {
+            return ['ok' => false, 'message' => 'شناسه‌ی صف یا آیتم معتبر نیست.'];
+        }
+        $lock = bmfa_job_lock_acquire($job_id);
+        if ($lock === '') {
+            return ['ok' => false, 'message' => 'worker هنوز فعال است؛ صف را امن متوقف کنید و پس از پایان آهنگ جاری دوباره تلاش کنید.'];
+        }
+        $result = ['ok' => false, 'message' => 'آیتم از صف برداشته نشد.'];
+        try {
+            $job = bmfa_job_row($job_id);
+            if (!$job) {
+                $result['message'] = 'صف پیدا نشد.';
+            } elseif (!in_array((string) $job->status, ['queued', 'running', 'paused'], true)) {
+                $result['message'] = 'این صف دیگر آهنگ منتظری برای تغییر ندارد.';
+            } else {
+                $item = $wpdb->get_row($wpdb->prepare(
+                    'SELECT id, status FROM ' . bmfa_job_items_table() . ' WHERE id = %d AND job_id = %d LIMIT 1',
+                    $item_id,
+                    $job_id
+                ));
+                if (!$item) {
+                    $result['message'] = 'آیتم در این صف پیدا نشد.';
+                } elseif ((string) $item->status !== 'queued') {
+                    $result['message'] = (string) $item->status === 'processing'
+                        ? 'این آهنگ در حال پردازش است و قابل برداشتن نیست.'
+                        : 'این آهنگ دیگر در صف انتظار نیست.';
+                } else {
+                    $updated = $wpdb->update(
+                        bmfa_job_items_table(),
+                        ['status' => 'skipped', 'message' => 'از صف فعلی توسط کاربر کنار گذاشته شد؛ پست یا ردیف آرشیو حذف نشد.', 'updated_at' => bmfa_jobs_now()],
+                        ['id' => $item_id, 'job_id' => $job_id, 'status' => 'queued'],
+                        ['%s', '%s', '%s'],
+                        ['%d', '%d', '%s']
+                    );
+                    if ($updated !== 1) {
+                        $result['message'] = 'آیتم هم‌زمان تغییر کرد؛ فهرست صف را تازه کنید و دوباره بررسی کنید.';
+                    } else {
+                        bmfa_job_refresh($job_id);
+                        $result = ['ok' => true, 'message' => 'آهنگ از صف فعلی کنار گذاشته شد؛ پست و ردیف آرشیو حذف نشد.'];
+                    }
+                }
+            }
+        } finally {
+            bmfa_job_lock_release($lock);
+        }
+        if (!empty($result['ok'])) {
+            bmfa_jobs_sync_active_flag(false);
+            $job = bmfa_job_row($job_id);
+            if ($job && in_array((string) $job->status, ['queued', 'running'], true)) {
+                bmfa_jobs_schedule_tick(5);
+            }
+        }
+        return $result;
     }
 
     /** جزئیات محدودِ موارد ناموفق/ردشده برای پنجره‌ی پیشرفت؛ فهرست صف‌ها خلاصه می‌ماند. */

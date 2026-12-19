@@ -24,7 +24,9 @@
  *   send     id,same_title     (POST) ارسال یک آیتم (تک‌آهنگ → ربات، بقیه → پست‌ساز)؛ نتیجه روی ردیف می‌نشیند
  *   job_start ids[]             (POST) ساخت صف پایدار (تا ۲۰۰۰ آیتم) و شروع worker مستقل از مرورگر
  *   jobs / job_status           (POST) فهرست صف‌ها / پیشرفت یک صف؛ status worker قطع‌شده را بازیابی می‌کند
+ *   job_queue                  (POST) فهرست صفحه‌بندی‌شده‌ی آهنگ‌های منتظر/در حال پردازش یک صف
  *   job_pause / job_resume      (POST) توقف امن بعد از آیتم جاری / ادامه یا تلاش دوباره‌ی خطاها
+ *   job_item_skip              (POST) کنار گذاشتن امن یک آهنگِ منتظر (بدون حذف پست یا ردیف آرشیو)
  *   job_worker job_id,token     (POST داخلی) پردازش یک checkpoint از صف؛ احراز Basic Auth + token صف
  *   reset    confirm=1         (POST) پاک کردن فهرست محلی
  *   diag                       عیب‌یابی اتصال سرور به سایت مبدأ (نسخه‌ها، جدول‌ها، نتیجه‌ی خواندن نقشه با همه‌ی راه‌ها، یک صفحه‌ی HTML برای مقایسه)
@@ -34,7 +36,7 @@
  */
 
 // شماره‌ی نسخه‌ی این فایل (index.php آن را از متن فایل می‌خواند؛ باید با bmfa_version() در fullarchive.php یکی باشد)
-define('BMFA_API_VERSION', 7);
+define('BMFA_API_VERSION', 8);
 // وصله‌ی ۱: کنترل مبدأ برای درخواست‌های نوشتنی؛ job_worker با Basic Auth و token صف محافظت می‌شود
 define('BMFA_API_PATCH', 1);
 
@@ -207,7 +209,7 @@ function bmfa_array_in($key) {
 
 /** همه‌ی عملیات‌های شناخته‌شده */
 function bmfa_actions() {
-    return ['stats', 'plan', 'step', 'finish', 'list', 'ids', 'artists', 'enrich', 'madahi_step', 'probe', 'send', 'jobs', 'job_start', 'job_status', 'job_pause', 'job_resume', 'job_worker', 'reset', 'diag', 'env'];
+    return ['stats', 'plan', 'step', 'finish', 'list', 'ids', 'artists', 'enrich', 'madahi_step', 'probe', 'send', 'jobs', 'job_start', 'job_status', 'job_queue', 'job_pause', 'job_resume', 'job_item_skip', 'job_worker', 'reset', 'diag', 'env'];
 }
 
 /** نام عملیات را فقط با حروف کوچک لاتین و _ نگه می‌دارد (عمداً بدون PCRE، تا اگر preg روی هاست خراب بود این‌جا نشکند) */
@@ -473,7 +475,7 @@ function bmfa_env_lines() {
 $bmfa_res = bmfa_resolve_action();
 $action   = $bmfa_res['action'];
 $is_post  = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
-$writes   = ['plan', 'step', 'finish', 'enrich', 'madahi_step', 'probe', 'send', 'jobs', 'job_start', 'job_status', 'job_pause', 'job_resume', 'job_worker', 'reset'];
+$writes   = ['plan', 'step', 'finish', 'enrich', 'madahi_step', 'probe', 'send', 'jobs', 'job_start', 'job_status', 'job_pause', 'job_resume', 'job_item_skip', 'job_worker', 'reset'];
 
 /** Browser write requests are checked against the complete origin tuple (scheme, host, port). */
 function bmfa_origin_key_from_url($url, $allow_path = false) {
@@ -583,7 +585,7 @@ if (bmfa_boot()['has_postsaz']) {
 }
 require_once bmfa_boot()['bot'] . '/send.php';
 require_once __DIR__ . '/fullarchive.php';
-$bmfa_jobs_actions = ['jobs', 'job_start', 'job_status', 'job_pause', 'job_resume', 'job_worker'];
+$bmfa_jobs_actions = ['jobs', 'job_start', 'job_status', 'job_queue', 'job_pause', 'job_resume', 'job_item_skip', 'job_worker'];
 $bmfa_jobs_request_action = bmfa_resolve_action()['action'];
 if (in_array($bmfa_jobs_request_action, $bmfa_jobs_actions, true) && !is_file(__DIR__ . '/jobs.php')) {
     bmfa_fail('setup', 'core/jobs.php پیدا نشد؛ فایل صف پس‌زمینه را کنار core/fullarchive.php بارگذاری کنید.');
@@ -790,6 +792,16 @@ switch ($bmfa_action) {
         bmfa_json(['status' => 'ok', 'jobs' => bmfa_jobs_recent(20, true)]);
         // no break
 
+    case 'job_queue':
+        $job_id = (int) bmfa_in('job_id', '0');
+        $queue = bmfa_job_queue_items($job_id, (int) bmfa_in('page', '1'), (int) bmfa_in('per', '50'));
+        if (empty($queue['ok'])) {
+            bmfa_fail('queue', (string) ($queue['message'] ?? 'خواندن آهنگ‌های صف ناموفق بود.'));
+        }
+        unset($queue['ok']);
+        bmfa_json(array_merge(['status' => 'ok'], $queue));
+        // no break
+
     case 'job_start':
         ignore_user_abort(true); // فقط ثبت صف/راه‌اندازی؛ هر آهنگ در workerهای مستقل checkpoint می‌شود
         $requested_ids = bmfa_array_in('ids');
@@ -842,6 +854,14 @@ switch ($bmfa_action) {
             'dispatch_ok' => !empty($resumed['dispatched']),
             'message'     => !empty($resumed['dispatch_message']) ? (string) $resumed['dispatch_message'] : 'صف برای ادامه به worker داده شد.',
         ]);
+        // no break
+
+    case 'job_item_skip':
+        $skipped = bmfa_job_skip_item((int) bmfa_in('job_id', '0'), (int) bmfa_in('item_id', '0'));
+        if (empty($skipped['ok'])) {
+            bmfa_fail('queue', (string) ($skipped['message'] ?? 'کنار گذاشتن آهنگ از صف ناموفق بود.'));
+        }
+        bmfa_json(['status' => 'ok', 'message' => (string) $skipped['message']]);
         // no break
 
     case 'job_worker':

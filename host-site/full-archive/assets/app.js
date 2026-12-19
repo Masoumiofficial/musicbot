@@ -5,7 +5,7 @@
  *  - ارسال تکی، انتخاب‌شده‌ها، ناموفق‌ها و «همه‌ی ارسال‌نشده‌های فیلتر جاری» با پنجره‌ی پیشرفت
  *  - بررسی یک آیتم (probe) و خواندن فهرست‌های یک هنرمند از مبدأ (enrich)
  */
-// BMFA_APP_VERSION 7 — شماره‌ی نسخه‌ی این فایل؛ core/api.php آن را از متن فایل می‌خواند (باید با BMFA_API_VERSION یکی باشد)
+// BMFA_APP_VERSION 8 — شماره‌ی نسخه‌ی این فایل؛ core/api.php آن را از متن فایل می‌خواند (باید با BMFA_API_VERSION یکی باشد)
 (function ($) {
     "use strict";
 
@@ -40,6 +40,7 @@
         jobPollTimer: null,
         jobsRefreshTimer: null,
         jobs: {},
+        jobQueueViews: {},
         coreStale: ""  // توضیح وقتی فایل‌های پوشه‌ی core روی هاست قدیمی مانده‌اند ("" = همه هم‌نسخه)
     };
 
@@ -452,7 +453,7 @@
     function jobStateLabel(job) {
         if (job.status === "queued") return "در صف";
         if (job.status === "running") return job.worker_active ? "در حال اجرا" : "نیازمند بررسی worker";
-        if (job.status === "paused") return job.worker_active && job.processing > 0 ? "در حال توقف امن" : "متوقف‌شده";
+        if (job.status === "paused") return job.worker_active ? "در حال توقف امن" : "متوقف‌شده";
         if (job.status === "complete") return job.failed ? "تمام‌شده با خطا" : "تمام‌شده";
         return "نیازمند بازیابی";
     }
@@ -462,27 +463,120 @@
         if (job.status === "complete" && !job.failed) return "is-complete";
         return "is-failed";
     }
+    function jobQueueView(jobId) {
+        const key = String(parseInt(jobId, 10) || 0);
+        if (!state.jobQueueViews[key]) state.jobQueueViews[key] = {open: false, page: 1, loading: false, error: "", data: null, requestId: 0};
+        return state.jobQueueViews[key];
+    }
+    function jobQueuePanelHtml(job, view) {
+        const jobId = parseInt(job.id, 10) || 0;
+        const data = view.data;
+        const queued = data ? (parseInt(data.queued, 10) || 0) : (parseInt(job.queued, 10) || 0);
+        const processing = data ? (parseInt(data.processing, 10) || 0) : (parseInt(job.processing, 10) || 0);
+        let html = '<div class="job-queue-tools"><span><b>' + fa(queued) + '</b> منتظر · <b>' + fa(processing) + '</b> در حال پردازش</span>' +
+            '<button type="button" class="job-queue-refresh" data-job="' + jobId + '">⟳ تازه‌سازی فهرست</button></div>' +
+            '<p class="job-queue-note">برای کنار گذاشتن یک آهنگ، صف را «توقف امن» کنید؛ پس از پایان آهنگ جاری، فهرست را تازه کنید. این کار پست یا ردیف آرشیو را حذف نمی‌کند.</p>';
+        if (view.loading) return html + '<div class="job-queue-message">در حال خواندن آهنگ‌های منتظر…</div>';
+        if (view.error) return html + '<div class="job-queue-message is-error">' + esc(view.error) + '</div>';
+        if (!data) return html + '<div class="job-queue-message">برای دیدن آهنگ‌های صف، فهرست را تازه کنید.</div>';
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (!items.length) return html + '<div class="job-queue-message">در حال حاضر آهنگی در انتظار یا در حال پردازش نیست.</div>';
+        html += '<ol class="job-queue-items">' + items.map(function (item) {
+            const itemId = parseInt(item.id, 10) || 0;
+            const sourceId = parseInt(item.source_id, 10) || 0;
+            const processingItem = item.status === "processing";
+            const canRemove = !processingItem && !job.worker_active && ["queued", "running", "paused"].indexOf(job.status) >= 0;
+            const itemState = processingItem ? "is-processing" : "is-waiting";
+            const stateLabel = processingItem ? "در حال پردازش" : "در انتظار";
+            const removeButton = processingItem
+                ? '<span class="job-queue-locked">آیتم جاری</span>'
+                : '<button type="button" class="job-action danger job-queue-remove" data-job="' + jobId + '" data-item="' + itemId + '"' + (canRemove ? '' : ' disabled title="برای تغییر امن صف، ابتدا توقف امن را بزنید و پس از پایان آیتم جاری تازه‌سازی کنید."') + '>برداشتن از صف</button>';
+            return '<li class="job-queue-item ' + itemState + '"><div class="job-queue-item-main"><span class="job-queue-seq">#' + fa((parseInt(item.seq, 10) || 0) + 1) + '</span>' +
+                '<div class="job-queue-item-copy"><strong>' + esc(item.title || ("#" + sourceId)) + '</strong><small>شناسه‌ی مبدأ: #' + fa(sourceId) + '</small></div></div>' +
+                '<span class="job-queue-item-state ' + itemState + '">' + stateLabel + '</span>' + removeButton + '</li>';
+        }).join("") + '</ol>';
+        const page = parseInt(data.page, 10) || 1;
+        const pages = parseInt(data.pages, 10) || 1;
+        if (pages > 1) {
+            html += '<div class="job-queue-pager"><button type="button" class="job-queue-page" data-job="' + jobId + '" data-page="' + Math.max(1, page - 1) + '"' + (page <= 1 ? ' disabled' : '') + '>قبلی</button>' +
+                '<span>صفحه‌ی ' + fa(page) + ' از ' + fa(pages) + '</span><button type="button" class="job-queue-page" data-job="' + jobId + '" data-page="' + Math.min(pages, page + 1) + '"' + (page >= pages ? ' disabled' : '') + '>بعدی</button></div>';
+        }
+        return html;
+    }
+    function updateJobQueuePanel(jobId) {
+        const key = String(parseInt(jobId, 10) || 0);
+        const job = state.jobs[key];
+        if (!job) return;
+        const view = jobQueueView(key);
+        const $card = $("#jobList .job-card").filter(function () { return String($(this).attr("data-job")) === key; });
+        if (!$card.length) return;
+        const waiting = parseInt(job.queued, 10) || 0;
+        $card.find(".job-queue-toggle").attr("aria-expanded", view.open ? "true" : "false").text(view.open ? "بستن فهرست آهنگ‌ها" : "مشاهده‌ی صف انتظار (" + fa(waiting) + ")");
+        $card.find(".job-queue-panel").prop("hidden", !view.open).html(view.open ? jobQueuePanelHtml(job, view) : "");
+    }
+    async function loadJobQueue(jobId, page, force) {
+        jobId = parseInt(jobId, 10) || 0;
+        if (!jobId) return;
+        const view = jobQueueView(jobId);
+        if (view.loading && !force) return;
+        if (page !== undefined && page !== null) view.page = Math.max(1, parseInt(page, 10) || 1);
+        view.open = true;
+        view.loading = true;
+        view.error = "";
+        const requestId = ++view.requestId;
+        updateJobQueuePanel(jobId);
+        const res = await api("job_queue", {job_id: jobId, page: view.page, per: 50}, "POST", 30000);
+        if (requestId !== view.requestId) return;
+        view.loading = false;
+        if (res.status !== "ok") {
+            view.error = res.message || "فهرست آهنگ‌های صف خوانده نشد.";
+            updateJobQueuePanel(jobId);
+            return;
+        }
+        view.data = res;
+        view.page = parseInt(res.page, 10) || 1;
+        view.error = "";
+        updateJobQueuePanel(jobId);
+    }
+    async function skipJobQueueItem(jobId, itemId, button) {
+        jobId = parseInt(jobId, 10) || 0;
+        itemId = parseInt(itemId, 10) || 0;
+        if (!jobId || !itemId || !confirm("این آهنگ از صف فعلی کنار گذاشته شود؟ پست و ردیف آرشیو حذف نمی‌شود.")) return;
+        $(button).prop("disabled", true).text("در حال برداشتن…");
+        const res = await api("job_item_skip", {job_id: jobId, item_id: itemId}, "POST", 30000);
+        if (res.status !== "ok") {
+            toast("warn", "آهنگ از صف برداشته نشد", res.message || "فهرست صف را تازه کنید و دوباره تلاش کنید.");
+            await loadJobs();
+            return;
+        }
+        toast("ok", "آهنگ از صف برداشته شد", res.message || "این مورد از صف فعلی کنار گذاشته شد.");
+        await loadJobs();
+    }
     function renderJobCard(job) {
         const total = parseInt(job.total, 10) || 0;
         const done = parseInt(job.done, 10) || 0;
+        const jobId = parseInt(job.id, 10) || 0;
         const percent = total ? Math.min(100, Math.round(done / total * 100)) : 0;
-        let actions = '<button type="button" class="job-action job-watch" data-job="' + job.id + '">نمایش پیشرفت</button>';
+        const view = jobQueueView(jobId);
+        let actions = '<button type="button" class="job-action job-watch" data-job="' + jobId + '">نمایش پیشرفت</button>';
         if (job.status === "queued" || job.status === "running") {
-            actions += '<button type="button" class="job-action danger job-pause" data-job="' + job.id + '">توقف امن</button>';
+            actions += '<button type="button" class="job-action danger job-pause" data-job="' + jobId + '">توقف امن</button>';
         }
         if (job.can_resume) {
             const retry = job.status === "complete" && job.failed > 0;
-            actions += '<button type="button" class="job-action primary job-resume" data-job="' + job.id + '" data-retry="' + (retry ? "1" : "0") + '">' + (retry ? "تلاش دوباره‌ی خطاها" : (job.status === "running" || job.status === "queued" ? "بازیابی worker" : "ادامه‌ی صف")) + '</button>';
+            actions += '<button type="button" class="job-action primary job-resume" data-job="' + jobId + '" data-retry="' + (retry ? "1" : "0") + '">' + (retry ? "تلاش دوباره‌ی خطاها" : (job.status === "running" || job.status === "queued" ? "بازیابی worker" : "ادامه‌ی صف")) + '</button>';
         }
+        actions += '<button type="button" class="job-action job-queue-toggle" data-job="' + jobId + '" aria-controls="job-queue-' + jobId + '" aria-expanded="' + (view.open ? "true" : "false") + '">' +
+            (view.open ? "بستن فهرست آهنگ‌ها" : "مشاهده‌ی صف انتظار (" + fa(job.queued) + ")") + '</button>';
         const current = job.current_id
             ? '<div class="job-current">' + (job.processing ? "در حال پردازش: " : "آینده: ") + '<b>#' + fa(job.current_id) + '</b> ' + esc(job.current_title || "") + '</div>'
             : "";
         const error = job.last_error ? '<div class="job-error">' + esc(job.last_error) + '</div>' : "";
-        return '<article class="job-card" data-job="' + job.id + '">' +
-            '<div class="job-top"><span class="job-name">صف #' + fa(job.id) + ' — ' + fa(done) + ' از ' + fa(total) + ' مورد</span><span class="job-state ' + jobStateClass(job) + '">' + jobStateLabel(job) + '</span></div>' +
+        return '<article class="job-card" data-job="' + jobId + '">' +
+            '<div class="job-top"><span class="job-name">صف #' + fa(jobId) + ' — ' + fa(done) + ' از ' + fa(total) + ' مورد</span><span class="job-state ' + jobStateClass(job) + '">' + jobStateLabel(job) + '</span></div>' +
             '<div class="job-progress"><i style="width:' + percent + '%"></i></div>' +
             '<div class="job-details"><span><b>' + fa(job.ok) + '</b> ثبت‌شده</span><span><b>' + fa(job.exists) + '</b> تکراری</span><span><b>' + fa(job.skipped) + '</b> ردشده</span><span><b>' + fa(job.failed) + '</b> ناموفق</span><span><b>' + fa(job.warnings) + '</b> هشدار</span><span>آخرین به‌روزرسانی: ' + esc(job.updated_at || "—") + '</span></div>' +
-            current + error + '<div class="job-actions">' + actions + '</div></article>';
+            current + error + '<div class="job-actions">' + actions + '</div><div class="job-queue-panel" id="job-queue-' + jobId + '"' + (view.open ? '' : ' hidden') + '>' + (view.open ? jobQueuePanelHtml(job, view) : '') + '</div></article>';
     }
     function hasActiveQueue() {
         return Object.keys(state.jobs).some(function (id) {
@@ -501,6 +595,10 @@
         const res = await api("jobs", {}, "POST", 30000);
         if (res.status === "ok") {
             renderJobs(res.jobs || []);
+            Object.keys(state.jobQueueViews).forEach(function (jobId) {
+                const view = state.jobQueueViews[jobId];
+                if (view.open && !view.loading && state.jobs[jobId]) loadJobQueue(jobId, view.page, false);
+            });
         } else {
             $("#jobList").html('<div class="job-empty">خواندن صف‌ها ناموفق بود: ' + esc(res.message || "خطای نامشخص") + '</div>');
         }
@@ -969,6 +1067,16 @@
         $("#jobList").on("click", ".job-watch", function () { watchJob($(this).attr("data-job"), true); });
         $("#jobList").on("click", ".job-pause", function () { pauseJob($(this).attr("data-job")); });
         $("#jobList").on("click", ".job-resume", function () { resumeJob($(this).attr("data-job"), $(this).attr("data-retry") === "1"); });
+        $("#jobList").on("click", ".job-queue-toggle", function () {
+            const jobId = parseInt($(this).attr("data-job"), 10) || 0;
+            const view = jobQueueView(jobId);
+            view.open = !view.open;
+            updateJobQueuePanel(jobId);
+            if (view.open) loadJobQueue(jobId, view.page, true);
+        });
+        $("#jobList").on("click", ".job-queue-refresh", function () { loadJobQueue($(this).attr("data-job"), null, true); });
+        $("#jobList").on("click", ".job-queue-page", function () { loadJobQueue($(this).attr("data-job"), $(this).attr("data-page"), true); });
+        $("#jobList").on("click", ".job-queue-remove", function () { skipJobQueueItem($(this).attr("data-job"), $(this).attr("data-item"), this); });
         $("#sendSelected").on("click", function () {
             if (state.bulkRunning || state.busy) return;
             runBulk(selectedIds(), "مطلب انتخاب‌شده");

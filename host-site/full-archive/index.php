@@ -46,8 +46,8 @@ require_once $bm_wp_load;
 require_once __DIR__ . '/core/fullarchive.php';
 
 /* ---- هم‌نسخه بودن فایل‌های پوشه‌ی core (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شده باشند) ---- */
-$bmfa_expect     = 7; // باید با نسخه‌های core/fullarchive.php، core/jobs.php، core/api.php و assets/app.js یکی باشد
-$bmfa_asset_version = $bmfa_expect . '.1'; // وصله‌ی cache برای تغییرهای UI بدون تغییر نسخه‌ی اصلی صف
+$bmfa_expect     = 8; // باید با نسخه‌های core/fullarchive.php، core/jobs.php، core/api.php و assets/app.js یکی باشد
+$bmfa_asset_version = $bmfa_expect . '.1'; // نسخه‌ی cache برای رابط صف و دارایی‌های سازگار
 $bmfa_lib_ver    = function_exists('bmfa_version') ? (int) bmfa_version() : 1;
 $bmfa_api_file   = __DIR__ . '/core/api.php';
 $bmfa_api_src    = is_file($bmfa_api_file) ? (string) @file_get_contents($bmfa_api_file) : '';
@@ -226,7 +226,7 @@ window.bmfaConfig = <?php echo wp_json_encode([
             <div>
                 <span class="panel-kicker">BACKGROUND QUEUE</span>
                 <h2>پردازش‌های پس‌زمینه</h2>
-                <p>صف‌ها روی سرور ذخیره می‌شوند؛ بستن تب یا قطع اینترنت ارسال را متوقف نمی‌کند. از این‌جا پیشرفت را ببینید و صف متوقف/قطع‌شده را ادامه دهید.</p>
+                <p>صف‌ها روی سرور ذخیره می‌شوند؛ بستن تب یا قطع اینترنت ارسال را متوقف نمی‌کند. فهرست آهنگ‌های منتظر را ببینید، صف را امن متوقف/ادامه دهید و در صورت نیاز آهنگ مشخصی را از صف کنار بگذارید.</p>
             </div>
             <button type="button" class="queue-refresh" id="refreshJobs">⟳ تازه‌سازی صف‌ها</button>
         </div>
