@@ -211,7 +211,7 @@ $backup_url = 'https://raw.githubusercontent.com/Masoumiofficial/musicbot/2c7fb7
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#f6f5fb">
 <title>استودیو انتشار آهنگ‌بان | <?php echo bm_dashboard_h($site_name); ?></title>
-<link rel="stylesheet" href="<?php echo esc_url($bot_href('files/dashboard.css')); ?>?v=1.0.0">
+<link rel="stylesheet" href="<?php echo esc_url($bot_href('files/dashboard.css')); ?>?v=1.0.1">
 <script defer src="<?php echo esc_url($bot_href('files/dashboard.js')); ?>?v=1.0.0"></script>
 </head>
 <body>

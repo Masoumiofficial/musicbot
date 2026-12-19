@@ -1,5 +1,5 @@
 @charset "UTF-8";
-:root{--ink:#17182a;--muted:#77798d;--line:#e9e8f0;--paper:#fff;--canvas:#f6f5fa;--violet:#7658e8;--violet-dark:#583bcc;--blue:#458ce7;--teal:#29a994;--amber:#e4a447;--rose:#e77f96;--shadow:0 16px 48px rgba(35,27,77,.065);--font:Vazirmatn,IRANSansX,"IRANSansWeb",Tahoma,Arial,sans-serif}
+:root{--ink:#17182a;--muted:#77798d;--line:#e9e8f0;--paper:#fff;--canvas:#f6f5fa;--violet:#7658e8;--violet-dark:#583bcc;--blue:#458ce7;--teal:#29a994;--amber:#e4a447;--rose:#e77f96;--shadow:0 16px 48px rgba(35,27,77,.065);--font:Tahoma,Arial,sans-serif}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html{scroll-behavior:smooth;scroll-padding-top:26px}

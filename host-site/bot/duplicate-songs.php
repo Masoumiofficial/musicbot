@@ -682,7 +682,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>شناسایی آهنگ‌های تکراری</title>
 <style>
-:root{color-scheme:light;--ink:#182334;--muted:#64748b;--line:#dce4ee;--blue:#155f9a;--red:#b42318;--green:#087443}*{box-sizing:border-box}body{font-family:Tahoma,Arial,sans-serif;background:#f3f6fa;color:var(--ink);margin:0;padding:24px;line-height:1.9}main{max-width:1280px;margin:0 auto;background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px;box-shadow:0 12px 35px #17324d12}h1{font-size:23px;margin:0 0 8px}.intro{color:var(--muted);margin:0 0 16px}.note{background:#edf6ff;border:1px solid #c8def5;border-radius:10px;padding:14px;margin:14px 0}.warn{background:#fff8e7;border:1px solid #f2d38b;border-radius:9px;padding:11px;margin:10px 0}.good{background:#ecfdf3;border:1px solid #a7e0bb;padding:10px;border-radius:8px;margin:8px 0}.bad{background:#fff1f0;border:1px solid #f3b2ad;padding:10px;border-radius:8px;margin:8px 0}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:18px 0}.btn{display:inline-block;border:0;border-radius:8px;padding:11px 17px;color:#fff;background:var(--blue);font-weight:bold;cursor:pointer;text-decoration:none}.btn-danger{background:#a32723}.btn:hover{filter:brightness(.94)}input[type=text]{padding:10px;border:1px solid #bdc8d6;border-radius:7px;min-width:150px}table{width:100%;border-collapse:collapse;margin:15px 0 28px}th,td{border-bottom:1px solid #e7ebf1;padding:9px;text-align:right;vertical-align:top}th{background:#f7f9fc;white-space:nowrap}code{direction:ltr;unicode-bidi:embed;background:#eef1f5;padding:2px 5px;border-radius:4px;overflow-wrap:anywhere}.table-wrap{overflow-x:auto}.section-title{margin:24px 0 4px;font-size:18px}.muted,small{color:var(--muted)}.count{font-weight:bold;color:var(--blue)}.inline{display:inline}.danger-text{color:var(--red);font-weight:bold}.good-text{color:var(--green);font-weight:bold}.empty{padding:14px;background:#f8fafc;border-radius:8px}.confirm-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:16px 0}.check{text-align:center}.url{max-width:300px;overflow-wrap:anywhere}.guide{font-size:13px;color:var(--muted)}
+:root{color-scheme:light;--ink:#182334;--muted:#64748b;--line:#dce4ee;--blue:#155f9a;--red:#b42318;--green:#087443}*{box-sizing:border-box}body{font-family:Tahoma,Arial,sans-serif;background:#f3f6fa;color:var(--ink);margin:0;padding:24px;line-height:1.9}main{max-width:1280px;margin:0 auto;background:#fff;border:1px solid var(--line);border-radius:16px;padding:24px;box-shadow:0 12px 35px #17324d12}h1{font-size:23px;margin:0 0 8px}.intro{color:var(--muted);margin:0 0 16px}.note{background:#edf6ff;border:1px solid #c8def5;border-radius:10px;padding:14px;margin:14px 0}.warn{background:#fff8e7;border:1px solid #f2d38b;border-radius:9px;padding:11px;margin:10px 0}.good{background:#ecfdf3;border:1px solid #a7e0bb;padding:10px;border-radius:8px;margin:8px 0}.bad{background:#fff1f0;border:1px solid #f3b2ad;padding:10px;border-radius:8px;margin:8px 0}.actions{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:18px 0}.btn{display:inline-block;border:0;border-radius:8px;padding:11px 17px;color:#fff;background:var(--blue);font-weight:bold;cursor:pointer;text-decoration:none}.btn-danger{background:#a32723}.btn:hover{filter:brightness(.94)}input[type=text]{padding:10px;border:1px solid #bdc8d6;border-radius:7px;min-width:150px}table{width:100%;border-collapse:collapse;margin:15px 0 28px}th,td{border-bottom:1px solid #e7ebf1;padding:9px;text-align:right;vertical-align:top}th{background:#f7f9fc;white-space:nowrap}code{direction:ltr;unicode-bidi:embed;background:#eef1f5;padding:2px 5px;border-radius:4px;overflow-wrap:anywhere}.table-wrap{overflow-x:auto}.section-title{margin:24px 0 4px;font-size:18px}.muted,small{color:var(--muted)}.count{font-weight:bold;color:var(--blue)}.inline{display:inline}.danger-text{color:var(--red);font-weight:bold}.good-text{color:var(--green);font-weight:bold}.empty{padding:14px;background:#f8fafc;border-radius:8px}.confirm-row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:16px 0}.check{text-align:center}.check label{display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;white-space:nowrap;font-weight:400}.check input[type=checkbox]{accent-color:var(--blue);vertical-align:middle}.check input[type=checkbox]:disabled{cursor:not-allowed}.url{max-width:300px;overflow-wrap:anywhere}.guide{font-size:13px;color:var(--muted)}
 </style>
 </head>
 <body>
@@ -710,11 +710,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <?php if (!empty($bmdu_report['safe'])) : ?>
       <h2 class="section-title">پست‌های تکراری تأییدشده در وردپرس</h2>
       <p class="guide">فقط پست تکراری انتخاب می‌شود؛ پست پایه نگه داشته می‌شود. پست‌های مبهم پایین‌تر فقط برای بررسی‌اند و قابل حذف نیستند.</p>
-      <div class="table-wrap"><table>
-      <thead><tr><th class="check">انتخاب</th><th>پست تکراری</th><th>پست پایه که می‌ماند</th><th>تطبیق</th><th>وضعیت</th></tr></thead><tbody>
+      <div class="table-wrap"><table data-selectable>
+      <thead><tr><th class="check"><label for="bmdu_select_all_posts"><input id="bmdu_select_all_posts" type="checkbox" data-select-all> انتخاب همه‌ی موارد مجاز</label></th><th>پست تکراری</th><th>پست پایه که می‌ماند</th><th>تطبیق</th><th>وضعیت</th></tr></thead><tbody>
       <?php foreach ($bmdu_report['safe'] as $row) : ?>
       <tr>
-        <td class="check"><input type="checkbox" name="post_ids[]" value="<?php echo (int) $row['duplicate_id']; ?>" <?php disabled(empty($row['can_trash'])); ?>></td>
+        <td class="check"><input type="checkbox" data-select-item name="post_ids[]" value="<?php echo (int) $row['duplicate_id']; ?>" <?php disabled(empty($row['can_trash'])); ?>></td>
         <td><strong>ID <?php echo (int) $row['duplicate_id']; ?> — <?php echo bmdu_h($row['duplicate_title']); ?></strong><br><small><code><?php echo bmdu_h($row['duplicate_slug']); ?></code> · <?php echo bmdu_h($row['duplicate_status']); ?></small><br><a href="<?php echo esc_url($row['duplicate_url']); ?>" target="_blank" rel="noopener">بازکردن پست ↗</a></td>
         <td>ID <?php echo (int) $row['base_id']; ?> — <?php echo bmdu_h($row['base_title']); ?><br><small><code><?php echo bmdu_h($row['base_slug']); ?></code></small><br><a href="<?php echo esc_url($row['base_url']); ?>" target="_blank" rel="noopener">بازکردن پست اصلی ↗</a></td>
         <td><?php echo bmdu_h($row['reason']); ?></td><td><?php echo empty($row['can_trash']) ? '<span class="danger-text">اسکن ناقص؛ حذف غیرفعال</span>' : '<span class="good-text">قابل انتقال به زباله‌دان</span>'; ?></td>
@@ -725,13 +725,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <?php if (!empty($bmdu_remote['ok']) && !empty($bmdu_host_scan['files'])) : ?>
       <h2 class="section-title">فایل‌های دارای پسوند 2 در هاست دانلود</h2>
       <p class="guide">نام‌هایی مثل <code>song2.mp3</code>، <code>song-2.mp3</code>، <code>song (2).mp3</code> و <code>song.mp3-2</code> بررسی می‌شوند. تیک حذف فقط برای جفت‌هایی فعال است که اندازه و SHA-256 آن‌ها دقیقاً برابر باشد.</p>
-      <div class="table-wrap"><table>
-      <thead><tr><th class="check">انتخاب</th><th>فایل مشکوک</th><th>فایل پایه</th><th>اندازه</th><th>نتیجه‌ی مقایسه</th></tr></thead><tbody>
+      <div class="table-wrap"><table data-selectable>
+      <thead><tr><th class="check"><label for="bmdu_select_all_host"><input id="bmdu_select_all_host" type="checkbox" data-select-all> انتخاب همه‌ی موارد مجاز</label></th><th>فایل مشکوک</th><th>فایل پایه</th><th>اندازه</th><th>نتیجه‌ی مقایسه</th></tr></thead><tbody>
       <?php foreach ((array) $bmdu_host_scan['files'] as $index => $file) : ?>
       <tr>
         <td class="check">
           <?php if (!empty($file['exact']) && !$bmdu_post_truncated && !empty($file['sha256']) && !empty($file['base_sha256'])) : ?>
-            <input type="checkbox" name="host_selected[<?php echo (int) $index; ?>]" value="1">
+            <input type="checkbox" data-select-item name="host_selected[<?php echo (int) $index; ?>]" value="1">
             <input type="hidden" name="host_files[<?php echo (int) $index; ?>][path]" value="<?php echo esc_attr((string) $file['path']); ?>">
             <input type="hidden" name="host_files[<?php echo (int) $index; ?>][sha256]" value="<?php echo esc_attr((string) $file['sha256']); ?>">
             <input type="hidden" name="host_files[<?php echo (int) $index; ?>][base_sha256]" value="<?php echo esc_attr((string) $file['base_sha256']); ?>">
@@ -758,5 +758,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 <?php endif; ?>
 <p class="guide">نکته: اگر پستی را به زباله‌دان بردید، از «نوشته‌ها ← زباله‌دان» امکان بازگردانی دارید. فایل حذف‌شده از هاست دانلود قابل‌بازگردانی از این ابزار نیست؛ فقط وقتی نسخه‌ی پایه دقیقاً همان بایت‌ها را دارد و لینک فعالی باقی نمانده حذف می‌شود. پس از استقرار، برای دسترسی سریع از داشبورد ربات هم لینک ابزار اضافه شده است.</p>
 </main>
+<script>
+(function () {
+    document.querySelectorAll('table[data-selectable]').forEach(function (table) {
+        var master = table.querySelector('[data-select-all]');
+        var items = Array.prototype.slice.call(table.querySelectorAll('[data-select-item]:not(:disabled)'));
+        if (!master) return;
+        var updateMaster = function () {
+            var selected = items.filter(function (item) { return item.checked; }).length;
+            master.checked = items.length > 0 && selected === items.length;
+            master.indeterminate = selected > 0 && selected < items.length;
+            master.disabled = items.length === 0;
+        };
+        master.addEventListener('change', function () {
+            items.forEach(function (item) { item.checked = master.checked; });
+            updateMaster();
+        });
+        items.forEach(function (item) { item.addEventListener('change', updateMaster); });
+        updateMaster();
+    });
+})();
+</script>
 </body>
 </html>
