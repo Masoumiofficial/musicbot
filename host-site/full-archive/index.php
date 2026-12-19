@@ -47,6 +47,7 @@ require_once __DIR__ . '/core/fullarchive.php';
 
 /* ---- هم‌نسخه بودن فایل‌های پوشه‌ی core (وقتی فقط بعضی فایل‌ها روی هاست جایگزین شده باشند) ---- */
 $bmfa_expect     = 7; // باید با نسخه‌های core/fullarchive.php، core/jobs.php، core/api.php و assets/app.js یکی باشد
+$bmfa_asset_version = $bmfa_expect . '.1'; // وصله‌ی cache برای تغییرهای UI بدون تغییر نسخه‌ی اصلی صف
 $bmfa_lib_ver    = function_exists('bmfa_version') ? (int) bmfa_version() : 1;
 $bmfa_api_file   = __DIR__ . '/core/api.php';
 $bmfa_api_src    = is_file($bmfa_api_file) ? (string) @file_get_contents($bmfa_api_file) : '';
@@ -95,7 +96,7 @@ $bmfa_kinds   = bmfa_kinds();
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0b1324">
 <title>فول آرشیو — همه‌ی آثار سایت مبدأ</title>
-<link href="assets/style.css?v=<?php echo (int) $bmfa_expect; ?>" rel="stylesheet" type="text/css">
+<link href="assets/style.css?v=<?php echo esc_attr($bmfa_asset_version); ?>" rel="stylesheet" type="text/css">
 <script src="assets/jquery.js"></script>
 <script>
 window.bmfaConfig = <?php echo wp_json_encode([
@@ -318,12 +319,8 @@ window.bmfaConfig = <?php echo wp_json_encode([
                 <button type="button" class="send-all-posts secondary" id="sendSelected" disabled><span class="send-all-icon">☑</span><span>ارسال انتخاب‌شده‌ها</span></button>
                 <button type="button" class="send-all-posts secondary" id="sendFailed" hidden><span class="send-all-icon">↻</span><span>ارسال دوباره‌ی ناموفق‌ها</span></button>
                 <div class="send-filtered">
-                    <select id="bulkLimit" class="select small" title="حداکثر تعداد در هر نوبت">
-                        <option value="50">۵۰</option>
-                        <option value="100" selected>۱۰۰</option>
-                        <option value="300">۳۰۰</option>
-                        <option value="1000">۱۰۰۰</option>
-                    </select>
+                    <label class="bulk-limit-label" for="bulkLimit">تعداد در صف:</label>
+                    <input id="bulkLimit" class="select small bulk-limit-input" type="number" min="1" max="2000" step="1" value="100" inputmode="numeric" title="تعداد قابل تنظیم برای این صف؛ از ۱ تا ۲۰۰۰ آهنگ">
                     <button type="button" class="send-all-posts" id="sendFiltered"><span class="send-all-icon">⇧</span><span>ارسال همه‌ی ارسال‌نشده‌های این فیلتر</span></button>
                 </div>
             </div>
@@ -382,6 +379,6 @@ window.bmfaConfig = <?php echo wp_json_encode([
     </div>
 </div>
 
-<script src="assets/app.js?v=<?php echo (int) $bmfa_expect; ?>"></script>
+<script src="assets/app.js?v=<?php echo esc_attr($bmfa_asset_version); ?>"></script>
 </body>
 </html>

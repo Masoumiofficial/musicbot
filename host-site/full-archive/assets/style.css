@@ -134,7 +134,7 @@ button{cursor:pointer}
 .send-all-posts:disabled{opacity:.5;cursor:not-allowed;transform:none}
 .send-all-icon{width:22px;height:22px;border-radius:7px;background:rgba(255,255,255,.18);display:grid;place-items:center;font-size:13px}
 .send-all-posts.secondary .send-all-icon{background:var(--primary-soft)}
-.send-filtered{display:flex;align-items:center;gap:6px}.send-filtered .select{height:40px;border-radius:12px}
+.send-filtered{display:flex;align-items:center;gap:6px}.send-filtered .select{height:40px;border-radius:12px}.bulk-limit-label{font-size:10px;color:var(--muted);white-space:nowrap}.send-filtered .bulk-limit-input{width:76px;min-width:76px;padding:0 7px;text-align:center;direction:ltr}
 .post-list{display:flex;flex-direction:column;gap:9px;transition:opacity .2s}.post-list.is-busy{opacity:.45;pointer-events:none}
 .post-item{display:flex;align-items:center;gap:12px;padding:11px 12px;border:1px solid var(--line);background:var(--surface-2);border-radius:16px;transition:.2s;position:relative}
 .post-item:hover{border-color:#bfd2ff;box-shadow:0 8px 25px rgba(22,34,64,.06);transform:translateY(-1px)}

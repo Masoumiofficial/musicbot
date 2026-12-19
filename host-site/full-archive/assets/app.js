@@ -904,6 +904,10 @@
         if (!$("#fKind").val()) $("#fKind").val("all");
         if (!$("#fStatus").val()) $("#fStatus").val("all");
         if (!$("#fSort").val()) $("#fSort").val("newest");
+        try {
+            const savedBulkLimit = Number(window.localStorage.getItem("bmfaFullArchiveBulkLimit"));
+            if (Number.isInteger(savedBulkLimit) && savedBulkLimit >= 1 && savedBulkLimit <= 2000) $("#bulkLimit").val(savedBulkLimit);
+        } catch (e) {}
 
         checkCore(null);
         renderStats(cfg.stats);
@@ -973,10 +977,22 @@
             if (state.bulkRunning || state.busy) return;
             runBulk($(".post-item.st-failed").map(function () { return parseInt($(this).attr("data-id"), 10); }).get(), "مطلب ناموفق این صفحه");
         });
+        $("#bulkLimit").on("change", function () {
+            const value = Number(this.value);
+            if (Number.isInteger(value) && value >= 1 && value <= 2000) {
+                try { window.localStorage.setItem("bmfaFullArchiveBulkLimit", String(value)); } catch (e) {}
+            }
+        });
         $("#sendFiltered").on("click", function () {
             if (state.bulkRunning || state.busy) return;
+            const limitInput = $("#bulkLimit")[0];
+            const limit = Number(limitInput.value);
+            if (!limitInput.checkValidity() || !Number.isInteger(limit) || limit < 1 || limit > 2000) {
+                toast("warn", "تعداد نامعتبر است", "برای هر صف یک عدد صحیح بین ۱ تا ۲۰۰۰ وارد کنید.");
+                limitInput.focus();
+                return;
+            }
             readFilters();
-            const limit = parseInt($("#bulkLimit").val(), 10) || 100;
             const f = $.extend({}, state.filters, {limit: limit, sort: state.filters.sort === "oldest" ? "oldest" : "newest"});
             api("ids", f).then(function (res) {
                 if (res.status !== "ok") { toast("error", "فهرست ارسال گرفته نشد", res.message); return; }
