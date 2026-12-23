@@ -343,7 +343,7 @@ if ($bmcr_method === 'POST' && in_array($bmcr_action, ['preview', 'restore'], tr
                 $bmcr_remaining_ids = array_values(array_diff($bmcr_remaining_ids, $bmcr_requested_ids));
                 // دانلود هر کاور مهلت محدود دارد تا دسته‌ی ۲۰تایی از مهلت کل درخواست عبور نکند.
                 $bmcr_upload_context = [
-                    'ssl' => ['verify_peer' => false, 'verify_peer_name' => false],
+                    'ssl' => ['verify_peer' => true, 'verify_peer_name' => true],
                     'http' => ['timeout' => 6],
                 ];
                 foreach ($bmcr_requested_ids as $bmcr_id) {

@@ -9,6 +9,12 @@
  *
  * - رمز به صورت هش bcrypt در config.php ذخیره می‌شود (خود رمز هیچ‌جا در کد نیست).
  * - اجرای خط فرمان (php auto.php از کران‌جاب) نیازی به ورود ندارد.
+ * - همه‌ی endpointهای احراز‌شده فقط روی HTTPS کار می‌کنند؛ HSTS برای استفاده‌های بعدی مرورگر فعال می‌شود.
+ *   اگر TLS روی reverse proxy خاتمه می‌یابد، وب‌سرور باید HTTPS=on/پورت 443 را فقط برای اتصال امن تنظیم کند؛
+ *   یا BM_TRUSTED_PROXIES را در config.php همان پوشه به آرایه‌ی IPهای دقیق proxy تنظیم کنید
+ *   (proxy باید X-Forwarded-Proto را بازنویسی کند؛ هدر ارسالی کاربر به‌تنهایی قابل اعتماد نیست).
+ * - این guard PHP درخواست HTTP را پردازش نمی‌کند، اما نمی‌تواند Basic Authای را که کلاینت پیشاپیش روی HTTP فرستاده از شنود نجات دهد؛
+ *   HTTP را در وب‌سرور/CDN رد کنید یا HTTPS-only را در edge اعمال کنید (صرف redirect، برای credential ارسال‌شده کافی نیست).
  * - تماس‌های سرور-به-سرور (سایت -> هاست دانلود، آرشیو -> manual.php) با همان
  *   یوزر/رمزی انجام می‌شود که کاربر با آن وارد شده است (bm_auth_userpwd).
  *
@@ -59,6 +65,52 @@ if (!function_exists('bm_auth_request_credentials')) {
         return [null, ''];
     }
 
+    /** Require TLS for inbound Basic Auth and bearer-token protected endpoints. */
+    function bm_auth_request_is_https() {
+        // Honor a forwarded scheme only for an exact, explicitly trusted proxy IP.
+        // Its marker takes precedence over the backend connection scheme: the proxy
+        // must overwrite X-Forwarded-Proto with the original client-facing scheme.
+        $trusted = defined('BM_TRUSTED_PROXIES') ? constant('BM_TRUSTED_PROXIES') : [];
+        if (!is_array($trusted)) {
+            $trusted = preg_split('/[,\s]+/', (string) $trusted, -1, PREG_SPLIT_NO_EMPTY);
+        }
+        $remote = trim((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+        if ($remote !== '' && filter_var($remote, FILTER_VALIDATE_IP) !== false) {
+            foreach ((array) $trusted as $proxy) {
+                $proxy = trim((string) $proxy);
+                if ($proxy !== '' && filter_var($proxy, FILTER_VALIDATE_IP) !== false && hash_equals($proxy, $remote)) {
+                    return strtolower(trim((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))) === 'https';
+                }
+            }
+        }
+
+        $https = isset($_SERVER['HTTPS']) ? strtolower(trim((string) $_SERVER['HTTPS'])) : '';
+        $server_port = isset($_SERVER['SERVER_PORT']) ? trim((string) $_SERVER['SERVER_PORT']) : '';
+        if (in_array($https, ['on', '1', 'https'], true)) {
+            return true;
+        }
+        if ($https !== '' && in_array($https, ['off', '0', 'false'], true)) {
+            return false;
+        }
+        return $server_port === '443';
+    }
+
+    function bm_auth_require_https() {
+        if (PHP_SAPI === 'cli' && empty($_SERVER['REQUEST_METHOD'])) {
+            return true;
+        }
+        if (!bm_auth_request_is_https()) {
+            http_response_code(403);
+            header('Content-Type: text/plain; charset=UTF-8');
+            header('Cache-Control: no-store');
+            exit('HTTPS is required for authenticated requests. Configure a trusted proxy HTTPS marker if TLS terminates upstream.');
+        }
+        if (!headers_sent()) {
+            header('Strict-Transport-Security: max-age=31536000');
+        }
+        return true;
+    }
+
     /**
      * بررسی ورود؛ در صورت نامعتبر بودن، پاسخ 401 می‌دهد و اجرا متوقف می‌شود
      */
@@ -69,6 +121,7 @@ if (!function_exists('bm_auth_request_credentials')) {
         if (PHP_SAPI === 'cli' && empty($_SERVER['REQUEST_METHOD'])) {
             return true;
         }
+        bm_auth_require_https();
 
         if (empty($bot_auth_user) || empty($bot_auth_hash)) {
             http_response_code(500);

@@ -106,26 +106,77 @@ if ($type !== 'music') {
     bm_archive_json($result['status'], $result['reason'], $result['message'], $result);
 }
 
-// آدرس manual.php: از $urlsite در config.php ربات، و اگر خالی بود (خودکار) از همین درخواست (همان سایت) — بدون دامنه‌ی ثابت
-if (isset($urlsite) && is_string($urlsite) && $urlsite !== '') {
-    $manual_url = rtrim($urlsite, '/') . '/bot/manual.php';
+// آدرس manual.php فقط از config معتبر یا home_url وردپرس می‌آید؛ هرگز از HTTP_HOST/Forwarded headers استفاده نکن.
+$manual_url = '';
+if (isset($urlsite) && is_string($urlsite) && trim($urlsite) !== '') {
+    $manual_url = rtrim(trim($urlsite), '/') . '/bot/manual.php';
 } else {
-    $bm_https   = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-        || (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string) $_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https')
-        || (isset($_SERVER['SERVER_PORT']) && (int) $_SERVER['SERVER_PORT'] === 443);
-    $manual_url = ($bm_https ? 'https' : 'http') . '://' . (string) ($_SERVER['HTTP_HOST'] ?? 'localhost') . '/bot/manual.php';
+    if (!function_exists('home_url')) {
+        $bm_wp_root = dirname(__DIR__, 2);
+        $bm_wp_load = is_file($bm_wp_root . '/wp-load.php')
+            ? $bm_wp_root . '/wp-load.php'
+            : rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\') . '/wp-load.php';
+        if (is_file($bm_wp_load)) {
+            ob_start();
+            require_once $bm_wp_load;
+            ob_end_clean();
+        }
+    }
+    if (function_exists('home_url')) {
+        $manual_url = (string) home_url('/bot/manual.php');
+    }
+}
+if (!defined('ABSPATH')) {
+    $bm_wp_root = dirname(__DIR__, 2);
+    $bm_wp_load = is_file($bm_wp_root . '/wp-load.php')
+        ? $bm_wp_root . '/wp-load.php'
+        : rtrim((string) ($_SERVER['DOCUMENT_ROOT'] ?? ''), '/\\') . '/wp-load.php';
+    if (is_file($bm_wp_load)) {
+        ob_start();
+        require_once $bm_wp_load;
+        ob_end_clean();
+    }
+}
+if (!function_exists('bm_source_pin_curl') && defined('ABSPATH') && is_file($bm_bot_dir . '/source.php')) {
+    require_once $bm_bot_dir . '/source.php';
+}
+$manual_parts = @parse_url($manual_url);
+if (!is_array($manual_parts) || strtolower((string) ($manual_parts['scheme'] ?? '')) !== 'https'
+    || empty($manual_parts['host']) || !empty($manual_parts['user']) || !empty($manual_parts['pass'])
+    || !empty($manual_parts['query']) || !empty($manual_parts['fragment'])) {
+    bm_archive_json('error', 'setup', 'برای ارسال امن، آدرس HTTPS سایت باید در config.php یا تنظیمات وردپرس معتبر باشد.');
 }
 
 // ارسال به manual.php با همان یوزر/رمزی که کاربر با آن وارد شده است
+if (!function_exists('curl_init') || !function_exists('curl_setopt_array')) {
+    bm_archive_json('error', 'setup', 'افزونه‌ی cURL فعال نیست؛ درخواست احراز‌شده ارسال نشد.');
+}
 $ch = curl_init($manual_url);
-curl_setopt($ch, CURLOPT_POST, 1);
-curl_setopt($ch, CURLOPT_POSTFIELDS, ['link' => $p, 'same_title' => $same_title]);
-curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-curl_setopt($ch, CURLOPT_HTTPAUTH, CURLAUTH_BASIC);
-curl_setopt($ch, CURLOPT_USERPWD, bm_auth_userpwd());
-curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 30);
-curl_setopt($ch, CURLOPT_TIMEOUT, 900);
+$options = [
+    CURLOPT_POST => true,
+    CURLOPT_POSTFIELDS => ['link' => $p, 'same_title' => $same_title],
+    CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_FOLLOWLOCATION => false,
+    CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+    CURLOPT_SSL_VERIFYPEER => true,
+    CURLOPT_SSL_VERIFYHOST => 2,
+    CURLOPT_HTTPAUTH => CURLAUTH_BASIC,
+    CURLOPT_USERPWD => bm_auth_userpwd(),
+    CURLOPT_CONNECTTIMEOUT => 30,
+    CURLOPT_TIMEOUT => 900,
+];
+if (!curl_setopt_array($ch, $options)) {
+    if (PHP_VERSION_ID < 80000) {
+        curl_close($ch);
+    }
+    bm_archive_json('error', 'setup', 'تنظیمات امن cURL اعمال نشد؛ اطلاعات ورود ارسال نشد.');
+}
+if (!function_exists('bm_source_pin_curl') || !bm_source_pin_curl($ch, $manual_url, true)) {
+    if (PHP_VERSION_ID < 80000) {
+        curl_close($ch);
+    }
+    bm_archive_json('error', 'setup', 'مقصد HTTPS عمومی یا DNS قابل pin نیست؛ اطلاعات ورود ارسال نشد.');
+}
 $body  = curl_exec($ch);
 $errno = curl_errno($ch);
 $error = curl_error($ch);

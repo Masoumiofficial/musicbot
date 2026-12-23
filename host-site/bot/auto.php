@@ -18,15 +18,15 @@
  *   آزمایش: bot/source-test.php?feed=1 (هر سه فهرست را نشان می‌دهد)
  *
  * دسترسی (دو حالت):
- *   الف) رمز ربات روی خود سرور تعریف شده باشد — یک خط در wp-config.php بالای «That's all, stop editing»:
- *            define('BM_AUTH_PASS', 'رمز ربات');
- *        در این حالت کران می‌تواند این فایل را بدون یوزر/رمز صدا بزند:
- *            wget -q -O /dev/null https://ahangban.ir/bot/auto.php
- *            یا   php /home/USER/public_html/bot/auto.php
- *        به درخواست‌های بدون یوزر/رمز فقط یک خط خلاصه نشان داده می‌شود؛ برای دیدن گزارش کامل
- *        auto.php?report=1 را در مرورگر باز کنید و با یوزر/رمز ربات وارد شوید.
- *   ب) اگر BM_AUTH_PASS تعریف نشده باشد، مثل بقیه‌ی فایل‌های ربات یوزر/رمز لازم است:
- *            wget -q -O /dev/null --user='sajad' --password='رمز' https://ahangban.ir/bot/auto.php
+ *   الف) برای اتصال خودکار به هاست دانلود، BM_AUTH_PASS را فقط در wp-config.php/متغیر محیطی سرور تعریف کنید.
+ *        اجرای HTTP بدون Basic Auth فقط با توکن جداگانه‌ی تصادفی (حداقل ۳۲ نویسه) مجاز است؛
+ *        BM_AUTO_TOKEN را در همان wp-config.php/محیط سرور تعریف کنید و در کران، هدر X-BM-Auto-Token بفرستید:
+ *            define('BM_AUTO_TOKEN', 'توکن-تصادفی-حداقل-۳۲-نویسه');
+ *            curl -fsS -H "X-BM-Auto-Token: $BM_AUTO_TOKEN" https://ahangban.ir/bot/auto.php
+ *            یا   php /home/USER/public_html/bot/auto.php  (اجرای CLI نیازی به توکن ندارد)
+ *        درخواست‌های توکن‌دار فقط خلاصه می‌گیرند؛ گزارش کامل و آزادکردن قفل همچنان Basic Auth می‌خواهند.
+ *   ب) بدون BM_AUTO_TOKEN معتبر، برای درخواست HTTP مثل بقیه‌ی فایل‌های ربات یوزر/رمز لازم است؛
+ *        BM_AUTH_PASS به‌تنهایی مجوز اجرای عمومی این endpoint نیست.
  *   هر ۵ دقیقه یک بار کافی است (0,5,10,15,... * * * *). اجراهای هم‌زمان قفل می‌شوند («اجرای قبلی هنوز تمام نشده است»
  *   یعنی همان لحظه اجرای کران در جریان است — طبیعی است؛ اگر اجرایی قطع شده باشد قفل بعد از ۱۰ دقیقه ($lock_minutes) خودش
  *   آزاد می‌شود یا با auto.php?unlock=1 (با یوزر/رمز ربات) همان لحظه).
@@ -303,15 +303,24 @@ function bm_auto_finish() {
 
 /* -------------------------------------------------------
  |  1) دسترسی
- |  - یوزر/رمز فرستاده شده یا ?report=1 یا ?unlock=1 → باید درست باشد (گزارش کامل / آزاد کردن قفل)
- |  - بدون یوزر/رمز ولی BM_AUTH_PASS روی سرور تعریف شده → اجرا مجاز است، فقط خلاصه چاپ می‌شود (کران)
- |  - در غیر این صورت → 401
+ |  - CLI: اجرا مجاز است (برای cron محلی)
+ |  - HTTP: Basic Auth، مگر این‌که BM_AUTH_PASS و توکن مستقل BM_AUTO_TOKEN معتبر باشند
+ |  - توکن header فقط اجرای خلاصه را مجاز می‌کند؛ report/unlock همیشه Basic Auth می‌خواهند
  * ------------------------------------------------------ */
+if (PHP_SAPI !== 'cli' && function_exists('bm_auth_require_https')) {
+    bm_auth_require_https(); // bearer-token execution is also HTTPS-only; it does not enter bm_require_auth() below
+}
 $bm_server_pass = (defined('BM_AUTH_PASS') && (string) BM_AUTH_PASS !== '') || (string) getenv('BM_AUTH_PASS') !== '';
+$bm_auto_token = defined('BM_AUTO_TOKEN') ? (string) BM_AUTO_TOKEN : (string) getenv('BM_AUTO_TOKEN');
+$bm_request_token = isset($_SERVER['HTTP_X_BM_AUTO_TOKEN']) ? trim((string) $_SERVER['HTTP_X_BM_AUTO_TOKEN']) : '';
+$bm_token_valid = strlen($bm_auto_token) >= 32 && $bm_request_token !== '' && hash_equals($bm_auto_token, $bm_request_token);
 list($bm_req_user) = bm_auth_request_credentials();
 $bm_quiet = false;
+$bm_unattended_http = $bm_server_pass && $bm_token_valid;
 
-if ($bm_req_user !== null || isset($_GET['report']) || isset($_GET['unlock']) || !$bm_server_pass) {
+if (PHP_SAPI !== 'cli' && $bm_req_user === null && !isset($_GET['report']) && !isset($_GET['unlock']) && $bm_unattended_http) {
+    $bm_quiet = true;
+} else {
     if ($bm_req_user === null && !$bm_server_pass && PHP_SAPI !== 'cli') {
         // زیر صفحه‌ی 401 دلیل لازم بودن یوزر/رمز را هم نشان بده (برای عیب‌یابی)
         register_shutdown_function(function () {
@@ -319,8 +328,6 @@ if ($bm_req_user !== null || isset($_GET['report']) || isset($_GET['unlock']) ||
         });
     }
     bm_require_auth();
-} elseif (PHP_SAPI !== 'cli') {
-    $bm_quiet = true;
 }
 
 if (PHP_SAPI !== 'cli') {

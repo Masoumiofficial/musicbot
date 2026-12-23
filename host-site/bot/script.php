@@ -24,15 +24,21 @@ $dir_wp = date('Y/m');
 
 $arrContextOptions = array(
     "ssl" => array(
-        "verify_peer"      => false,
-        "verify_peer_name" => false,
+        "verify_peer"      => true,
+        "verify_peer_name" => true,
     ),
 );
 
 if (!function_exists('Download')) {
     function Download($url, $saveto, $arrContextOptions) {
-        $content = file_get_contents($url, false, stream_context_create($arrContextOptions));
-        file_put_contents($saveto, $content);
+        if (!function_exists('bm_source_http_get')) {
+            return false;
+        }
+        $response = bm_source_http_get((string) $url, 60, ['memo' => false, 'allow_external' => true, 'max_bytes' => 16777216]);
+        if (!empty($response['error']) || (int) $response['code'] < 200 || (int) $response['code'] >= 300 || $response['body'] === '') {
+            return false;
+        }
+        return @file_put_contents($saveto, $response['body']) !== false;
     }
 }
 
@@ -361,11 +367,24 @@ function bm_acf_sync_post_fields($post_id, $overrides = []) {
  * درخواست POST JSON با cURL
  */
 function bm_curl_post_json($url, array $payload, $timeout = 30) {
+    $endpoint = @parse_url((string) $url);
+    if (!is_array($endpoint) || strtolower((string) ($endpoint['scheme'] ?? '')) !== 'https'
+        || empty($endpoint['host']) || !empty($endpoint['user']) || !empty($endpoint['pass'])) {
+        return ['success' => false, 'response' => '', 'error' => 'HTTPS endpoint required.', 'errno' => 0, 'code' => 0];
+    }
+    if (!function_exists('curl_init') || !function_exists('bm_source_url_details')) {
+        return ['success' => false, 'response' => '', 'error' => 'Secure cURL transport is unavailable.', 'errno' => 0, 'code' => 0];
+    }
+    $details = bm_source_url_details((string) $url, true);
+    $pin_options = empty($details) ? false : bm_source_curl_pin_options($details);
+    if ($pin_options === false) {
+        return ['success' => false, 'response' => '', 'error' => 'Endpoint is not a public HTTPS destination with pinnable DNS.', 'errno' => 0, 'code' => 0];
+    }
     $ch = curl_init($url);
 
     $json = wp_json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
-    curl_setopt_array($ch, [
+    $options = [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_POST           => true,
         CURLOPT_POSTFIELDS     => $json,
@@ -375,12 +394,22 @@ function bm_curl_post_json($url, array $payload, $timeout = 30) {
             'Content-Length: ' . strlen($json),
         ],
         CURLOPT_USERAGENT      => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
-        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
         CURLOPT_CONNECTTIMEOUT => 15,
         CURLOPT_TIMEOUT        => $timeout,
-        CURLOPT_SSL_VERIFYPEER => false,
-        CURLOPT_SSL_VERIFYHOST => false,
-    ]);
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+    ];
+    foreach ($pin_options as $option => $value) {
+        $options[$option] = $value;
+    }
+    if (!curl_setopt_array($ch, $options)) {
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch);
+        }
+        return ['success' => false, 'response' => '', 'error' => 'Secure cURL options could not be applied.', 'errno' => 0, 'code' => 0];
+    }
 
     $response = curl_exec($ch);
     $error    = curl_error($ch);
@@ -409,6 +438,9 @@ function bm_curl_post_json($url, array $payload, $timeout = 30) {
  * خروجی: ['ok' => bool, 'result' => array|null, 'from' => 'page'|'api'|'', 'kind' => music|album|video|playlist|'', 'error' => '', 'notes' => []]
  */
 function bm_fetch_source($url, $api_url = '') {
+    if (!function_exists('bm_source_url_is_allowed') || !bm_source_url_is_allowed($url)) {
+        return ['ok' => false, 'result' => null, 'from' => '', 'kind' => '', 'error' => 'آدرس مبدأ باید HTTPS و از دامنه‌های تعریف‌شده در config.php باشد.', 'notes' => []];
+    }
     $mode = isset($GLOBALS['bot_source_parser']) ? strtolower(trim((string) $GLOBALS['bot_source_parser'])) : 'auto';
     if (!in_array($mode, ['auto', 'page', 'api'], true)) {
         $mode = 'auto';
@@ -548,6 +580,20 @@ function bm_response_blocked_by_server($code, $body) {
  * خروجی: success, error, code, body, transport (قالبی که جواب از آن آمده), attempts (گزارش کوتاه تلاش‌ها)
  */
 function bm_curl_post_form($url, array $payload, $timeout = 120, $userpwd = '', $transport = '') {
+    $endpoint = @parse_url((string) $url);
+    if (empty($url) || !is_array($endpoint) || strtolower((string) ($endpoint['scheme'] ?? '')) !== 'https'
+        || empty($endpoint['host']) || !empty($endpoint['user']) || !empty($endpoint['pass'])) {
+        return ['success' => false, 'error' => 'Download endpoint must be a valid HTTPS URL.', 'code' => 0, 'body' => '', 'transport' => '', 'attempts' => ''];
+    }
+    if (!function_exists('curl_init') || !function_exists('bm_source_url_details')) {
+        return ['success' => false, 'error' => 'Secure cURL transport is unavailable.', 'code' => 0, 'body' => '', 'transport' => '', 'attempts' => ''];
+    }
+    $details = bm_source_url_details((string) $url, true);
+    $pin_options = empty($details) ? false : bm_source_curl_pin_options($details);
+    if ($pin_options === false) {
+        return ['success' => false, 'error' => 'Download endpoint is not a public HTTPS destination with pinnable DNS.', 'code' => 0, 'body' => '', 'transport' => '', 'attempts' => ''];
+    }
+
     if (empty($url)) {
         return [
             'success'   => false,
@@ -601,10 +647,12 @@ function bm_curl_post_form($url, array $payload, $timeout = 120, $userpwd = '', 
             CURLOPT_POST           => true,
             CURLOPT_POSTFIELDS     => $fields,
             CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
             CURLOPT_CONNECTTIMEOUT => 20,
             CURLOPT_TIMEOUT        => $timeout,
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_SSL_VERIFYHOST => false,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
             CURLOPT_USERAGENT      => bm_http_user_agent(),
             CURLOPT_HTTPHEADER     => $headers,
         ];
@@ -613,8 +661,16 @@ function bm_curl_post_form($url, array $payload, $timeout = 120, $userpwd = '', 
             $options[CURLOPT_HTTPAUTH] = CURLAUTH_BASIC;
             $options[CURLOPT_USERPWD]  = $userpwd;
         }
+        foreach ($pin_options as $option => $value) {
+            $options[$option] = $value;
+        }
 
-        curl_setopt_array($ch, $options);
+        if (!curl_setopt_array($ch, $options)) {
+            if (PHP_VERSION_ID < 80000) {
+                curl_close($ch);
+            }
+            return ['success' => false, 'error' => 'Secure cURL options could not be applied; credentials were not sent.', 'code' => 0, 'body' => '', 'transport' => $mode, 'attempts' => implode(' ← ', $attempts)];
+        }
 
         $body  = curl_exec($ch);
         $error = curl_error($ch);
@@ -1185,8 +1241,8 @@ function bm_upload_featured_image_from_url($image_url, $post_id, $img_name = '',
     if (empty($arrContextOptions)) {
         $arrContextOptions = [
             'ssl' => [
-                'verify_peer'      => false,
-                'verify_peer_name' => false,
+                'verify_peer'      => true,
+                'verify_peer_name' => true,
             ],
         ];
     }
@@ -1201,9 +1257,7 @@ function bm_upload_featured_image_from_url($image_url, $post_id, $img_name = '',
         ];
     }
 
-    Download($image_url, $tmp, $arrContextOptions);
-
-    if (!file_exists($tmp) || filesize($tmp) === 0) {
+    if (!Download($image_url, $tmp, $arrContextOptions) || !file_exists($tmp) || filesize($tmp) === 0) {
         @unlink($tmp);
         return [
             'success' => false,

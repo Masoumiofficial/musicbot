@@ -269,13 +269,16 @@ function bmfa_version() {
 
     /**
      * GET با چند راه پشت‌سرهم تا یکی جواب درست بدهد:
-     *   1) cURL معمولی (bm_source_http_get — همان که آرشیو با آن فهرست هنرمند را می‌خواند)
-     *   2) cURL با HTTP/1.1 و Accept مخصوص XML (بعضی سرورها با HTTP/2 خطای پروتکل می‌دهند)
-     *   3) واسط HTTP وردپرس (wp_remote_get؛ تنظیمات پراکسی/SSL وردپرس را دارد)
+     *   1) cURL معمولی (bm_source_http_get؛ با DNS pin و بررسی redirect)
+     *   2) همان cURL با HTTP/1.1 و Accept مخصوص XML (بعضی سرورها با HTTP/2 خطای پروتکل می‌دهند)
+     * wp_remote_get عمداً جایگزین نیست چون DNS pin را رعایت نمی‌کند.
      * خروجی مثل bm_source_http_get + 'via' (راه موفق)، 'block' (دلیل مسدودسازی یا '')، 'attempts' (گزارش هر تلاش برای عیب‌یابی)
      */
     function bmfa_http_get($url, $timeout = 90, $expect_xml = true) {
-        $url      = (string) $url;
+        $url = trim((string) $url);
+        if (!function_exists('bm_source_url_is_allowed') || !bm_source_url_is_allowed($url)) {
+            return ['body' => '', 'code' => 0, 'error' => 'آدرس خارج از دامنه‌های HTTPS سایت مبدأ تعریف‌شده در تنظیمات است', 'url' => $url, 'via' => 'blocked', 'block' => '', 'attempts' => []];
+        }
         $accept   = $expect_xml ? 'application/xml,text/xml;q=0.9,*/*;q=0.8' : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
         $attempts = [];
         $best     = null;
@@ -299,32 +302,7 @@ function bmfa_version() {
                 break; // 404 واقعی: تلاش با راه دیگر فایده ندارد
             }
         }
-        if (function_exists('wp_remote_get') && !($best['error'] === '' && (int) $best['code'] === 404)) {
-            $wp = wp_remote_get($url, [
-                'timeout'     => min(60, max(10, (int) $timeout)),
-                'redirection' => 8,
-                'sslverify'   => false,
-                'user-agent'  => bm_source_user_agent(),
-                'headers'     => ['Accept' => $accept, 'Accept-Language' => 'fa-IR,fa;q=0.9,en;q=0.7'],
-                'decompress'  => true,
-            ]);
-            $r = ['body' => '', 'code' => 0, 'error' => '', 'url' => $url, 'via' => 'wp-http'];
-            if (is_wp_error($wp)) {
-                $r['error'] = (string) $wp->get_error_message();
-            } else {
-                $r['body'] = (string) wp_remote_retrieve_body($wp);
-                $r['code'] = (int) wp_remote_retrieve_response_code($wp);
-            }
-            $r['block'] = bmfa_block_reason($r['body'], $r['code'], $expect_xml);
-            $attempts[] = bmfa_describe_attempt($r);
-            if (bmfa_http_ok($r) && $r['block'] === '') {
-                $r['attempts'] = $attempts;
-                return $r;
-            }
-            if ($best === null || (bmfa_http_ok($r) && !bmfa_http_ok($best))) {
-                $best = $r;
-            }
-        }
+        // Do not fall back to wp_remote_get: that transport cannot reuse the validated DNS pin.
         $best['attempts'] = bmfa_compact_attempts($attempts);
         return $best;
     }
@@ -582,6 +560,20 @@ function bmfa_version() {
         $rows = bmfa_parse_urlset($response['body']);
         if (empty($rows)) {
             $out['error'] = 'آدرسی در فایل نبود (ساختار عوض شده؟)';
+            return $out;
+        }
+        $source_host = function_exists('bm_source_host_key') ? bm_source_host_key($url) : '';
+        $trusted_rows = [];
+        foreach ($rows as $row) {
+            $row_url = isset($row['loc']) ? trim((string) $row['loc']) : '';
+            if ($source_host !== '' && function_exists('bm_source_url_is_allowed')
+                && bm_source_url_is_allowed($row_url) && bm_source_host_key($row_url) === $source_host) {
+                $trusted_rows[] = $row;
+            }
+        }
+        $rows = $trusted_rows;
+        if (empty($rows)) {
+            $out['error'] = 'فایل نقشه هیچ آدرس HTTPS معتبر روی دامنه‌ی مبدأ نداشت.';
             return $out;
         }
         $out['count'] = count($rows);

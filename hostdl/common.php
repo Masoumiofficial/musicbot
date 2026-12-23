@@ -113,11 +113,138 @@ function pz_sanitize_name($name) {
     return $name;
 }
 
+/** آیا نشانی IP عمومی است؟ آدرس‌های خصوصی، رزروشده و loopback برای جلوگیری از SSRF رد می‌شوند. */
+function pz_public_ip($ip) {
+    $ip = trim((string) $ip, '[]');
+    if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+        return false;
+    }
+    $flags = FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+        return filter_var($ip, FILTER_VALIDATE_IP, $flags | FILTER_FLAG_IPV4) !== false;
+    }
+    if (!function_exists('inet_pton') || !function_exists('inet_ntop')) {
+        return false; // fail closed for IPv6 if embedded-address ranges cannot be inspected
+    }
+    $packed = @inet_pton($ip);
+    if (!is_string($packed) || strlen($packed) !== 16) {
+        return false;
+    }
+    $prefix = substr($packed, 0, 12);
+    $mapped = str_repeat("\0", 10) . "\xff\xff";
+    $nat64 = @inet_pton('64:ff9b::');
+    if ($prefix === $mapped || (is_string($nat64) && $prefix === substr($nat64, 0, 12))) {
+        $embedded = @inet_ntop(substr($packed, 12, 4));
+        return is_string($embedded) && filter_var($embedded, FILTER_VALIDATE_IP, $flags | FILTER_FLAG_IPV4) !== false;
+    }
+    if ($prefix === str_repeat("\0", 12)
+        || $prefix === (str_repeat("\0", 8) . "\xff\xff\0\0")
+        || substr($packed, 0, 2) === "\x20\x02" // 6to4
+        || substr($packed, 0, 4) === "\x20\x01\x00\x00" // Teredo
+        || (ord($packed[0]) & 0xe0) !== 0x20) { // only global unicast 2000::/3
+        return false;
+    }
+    return filter_var($ip, FILTER_VALIDATE_IP, $flags | FILTER_FLAG_IPV6) !== false;
+}
+
+/** IPهای عمومی میزبان؛ نتیجه فقط در طول همین درخواست cache می‌شود. */
+function pz_resolve_public_ips($host) {
+    static $cache = [];
+    $host = strtolower(rtrim(trim((string) $host, '[]'), '.'));
+    if ($host === '') {
+        return [];
+    }
+    if (array_key_exists($host, $cache)) {
+        return $cache[$host];
+    }
+    if (filter_var($host, FILTER_VALIDATE_IP)) {
+        return $cache[$host] = pz_public_ip($host) ? [$host] : [];
+    }
+    if ($host === 'localhost' || preg_match('/\.(?:localhost|local|internal|test|invalid)$/i', $host)
+        || !preg_match('/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/i', $host)) {
+        return $cache[$host] = [];
+    }
+
+    $addresses = [];
+    if (function_exists('dns_get_record')) {
+        $types = defined('DNS_A') ? DNS_A : 1;
+        if (defined('DNS_AAAA')) {
+            $types |= DNS_AAAA;
+        }
+        $records = @dns_get_record($host, $types);
+        foreach ((array) $records as $record) {
+            foreach (['ip', 'ipv6'] as $field) {
+                if (!empty($record[$field])) {
+                    $addresses[] = (string) $record[$field];
+                }
+            }
+        }
+    }
+    if (empty($addresses) && function_exists('gethostbynamel')) {
+        $addresses = (array) @gethostbynamel($host);
+    }
+    $public = [];
+    foreach ($addresses as $address) {
+        if (pz_public_ip($address)) {
+            $public[] = trim((string) $address, '[]');
+        }
+    }
+    return $cache[$host] = array_values(array_unique($public));
+}
+
+/** قطعات URL معتبر و مقصدهای DNS عمومی؛ پورت فقط 80/443 مجاز است. */
+function pz_url_details($url) {
+    if (!is_string($url) || $url === '' || strlen($url) > 4096
+        || !preg_match('#^https?://#i', $url) || filter_var($url, FILTER_VALIDATE_URL) === false) {
+        return [];
+    }
+    $parts = @parse_url($url);
+    if (!is_array($parts) || empty($parts['host']) || !empty($parts['user']) || !empty($parts['pass'])) {
+        return [];
+    }
+    $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+    if (!in_array($scheme, ['http', 'https'], true)) {
+        return [];
+    }
+    $port = isset($parts['port']) ? (int) $parts['port'] : ($scheme === 'https' ? 443 : 80);
+    if (($scheme === 'https' && $port !== 443) || ($scheme === 'http' && $port !== 80)) {
+        return [];
+    }
+    $curl_host = strtolower(trim((string) $parts['host'], '[]'));
+    $host = strtolower(rtrim($curl_host, '.'));
+    if ($curl_host !== $host) {
+        return []; // avoid host spellings that may not match CURLOPT_RESOLVE exactly
+    }
+    $addresses = pz_resolve_public_ips($host);
+    if (empty($addresses)) {
+        return [];
+    }
+    return ['parts' => $parts, 'scheme' => $scheme, 'host' => $host, 'curl_host' => $curl_host, 'port' => $port, 'addresses' => $addresses];
+}
+
+/** Build cURL options that disable proxies and pin a hostname to one resolved public IP. */
+function pz_curl_pin_options(array $details) {
+    if (empty($details['host']) || empty($details['addresses']) || !defined('CURLOPT_PROXY')) {
+        return false;
+    }
+    $options = [CURLOPT_PROXY => ''];
+    if (filter_var($details['host'], FILTER_VALIDATE_IP)) {
+        return $options;
+    }
+    if (!defined('CURLOPT_RESOLVE')) {
+        return false;
+    }
+    $ip = (string) reset($details['addresses']);
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+        $ip = '[' . $ip . ']';
+    }
+    $curl_host = isset($details['curl_host']) ? (string) $details['curl_host'] : (string) $details['host'];
+    $options[CURLOPT_RESOLVE] = [$curl_host . ':' . (int) $details['port'] . ':' . $ip];
+    return $options;
+}
+
 function pz_valid_url($url) {
-    return is_string($url)
-        && $url !== ''
-        && preg_match('#^https?://#i', $url)
-        && filter_var($url, FILTER_VALIDATE_URL) !== false;
+    return !empty(pz_url_details($url));
 }
 
 /** مسیر مطلق پوشه زیر ریشه‌ی هاست دانلود (ساخته می‌شود اگر نباشد)؛ '' در صورت خطا */
@@ -135,94 +262,231 @@ function pz_browser_user_agent() {
     return 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 }
 
+/** تبدیل Location نسبی به URL مطلق؛ مقصد بعدی جداگانه از نظر scheme و IP عمومی اعتبارسنجی می‌شود. */
+function pz_absolute_redirect_url($location, $base) {
+    $location = trim((string) $location);
+    if ($location === '') {
+        return '';
+    }
+    if (preg_match('#^[a-z][a-z0-9+.-]*:#i', $location)) {
+        return $location;
+    }
+    $base_parts = @parse_url((string) $base);
+    if (!is_array($base_parts) || empty($base_parts['scheme']) || empty($base_parts['host'])) {
+        return '';
+    }
+    $scheme = strtolower((string) $base_parts['scheme']);
+    if (strpos($location, '//') === 0) {
+        return $scheme . ':' . $location;
+    }
+    $host = (string) $base_parts['host'];
+    if (strpos($host, ':') !== false && substr($host, 0, 1) !== '[') {
+        $host = '[' . $host . ']';
+    }
+    $origin = $scheme . '://' . $host . (isset($base_parts['port']) ? ':' . (int) $base_parts['port'] : '');
+    $base_path = isset($base_parts['path']) && $base_parts['path'] !== '' ? (string) $base_parts['path'] : '/';
+    $loc_parts = @parse_url($location);
+    if (!is_array($loc_parts)) {
+        return '';
+    }
+    $location_path = isset($loc_parts['path']) ? (string) $loc_parts['path'] : '';
+    if ($location_path === '') {
+        $path = $base_path;
+    } elseif (substr($location_path, 0, 1) === '/') {
+        $path = $location_path;
+    } else {
+        $directory = preg_replace('#/[^/]*$#', '/', $base_path);
+        $path = (is_string($directory) ? $directory : '/') . $location_path;
+    }
+    $segments = [];
+    foreach (explode('/', $path) as $segment) {
+        if ($segment === '' || $segment === '.') {
+            continue;
+        }
+        if ($segment === '..') {
+            array_pop($segments);
+        } else {
+            $segments[] = $segment;
+        }
+    }
+    $normalized = '/' . implode('/', $segments);
+    if ($path !== '' && substr($path, -1) === '/' && substr($normalized, -1) !== '/') {
+        $normalized .= '/';
+    }
+    $query = array_key_exists('query', $loc_parts) ? '?' . (string) $loc_parts['query'] : ($location_path === '' && isset($base_parts['query']) ? '?' . (string) $base_parts['query'] : '');
+    $fragment = array_key_exists('fragment', $loc_parts) ? '#' . (string) $loc_parts['fragment'] : '';
+    return $origin . $normalized . $query . $fragment;
+}
+
 /**
- * دانلود یک URL در مسیر مقصد (استریم؛ کل فایل در حافظه نمی‌آید)
- * $opts: user_agent (پیش‌فرض: UA مرورگر)، referer (پیش‌فرض: ریشه‌ی همان دامنه)، timeout (ثانیه)
+ * دانلود یک URL در مسیر مقصد به‌صورت stream؛ TLS و میزبان گواهی بررسی می‌شوند، DNS به IP عمومی pin می‌شود و
+ * هر redirect جداگانه اعتبارسنجی می‌شود (حداکثر ۵، بدون downgrade از HTTPS).
+ * $opts: user_agent، referer، timeout
  * خروجی: ['ok' => bool, 'size' => int, 'error' => string, 'http' => int]
  */
 function pz_download($url, $destination, array $opts = []) {
+    $url = trim((string) $url);
     if (!pz_valid_url($url)) {
-        return ['ok' => false, 'size' => 0, 'error' => 'invalid url', 'http' => 0];
+        return ['ok' => false, 'size' => 0, 'error' => 'invalid or non-public url', 'http' => 0];
     }
-
     $user_agent = isset($opts['user_agent']) && $opts['user_agent'] !== '' ? (string) $opts['user_agent'] : pz_browser_user_agent();
-    $referer    = isset($opts['referer']) ? (string) $opts['referer'] : '';
+    $referer = isset($opts['referer']) ? (string) $opts['referer'] : '';
     if ($referer === '') {
-        $host    = (string) parse_url($url, PHP_URL_HOST);
+        $host = (string) parse_url($url, PHP_URL_HOST);
         $referer = $host !== '' ? ((string) parse_url($url, PHP_URL_SCHEME) ?: 'https') . '://' . $host . '/' : '';
     }
     $timeout = isset($opts['timeout']) ? max(10, (int) $opts['timeout']) : 1800;
-
     $handle = @fopen($destination, 'wb');
     if (!$handle) {
         return ['ok' => false, 'size' => 0, 'error' => 'cannot write ' . basename($destination), 'http' => 0];
     }
-
-    $http  = 0;
+    $http = 0;
     $error = '';
-
+    $success = false;
     if (function_exists('curl_init')) {
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_FILE           => $handle,
-            CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_MAXREDIRS      => 5,
-            CURLOPT_CONNECTTIMEOUT => 30,
-            CURLOPT_TIMEOUT        => $timeout,
-            CURLOPT_FAILONERROR    => true,
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_SSL_VERIFYHOST => false,
-            CURLOPT_USERAGENT      => $user_agent,
-            CURLOPT_REFERER        => $referer,
-            CURLOPT_HTTPHEADER     => ['Accept: */*', 'Accept-Language: fa,en;q=0.8'],
-            CURLOPT_PROTOCOLS      => CURLPROTO_HTTP | CURLPROTO_HTTPS,
-            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
-        ]);
-        $done  = curl_exec($ch);
-        $error = curl_error($ch);
-        $errno = curl_errno($ch);
-        $http  = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        if (PHP_VERSION_ID < 80000) {
-            curl_close($ch);
-        }
-        unset($ch);
-        fclose($handle);
-        if ($done === false) {
-            @unlink($destination);
-            $why = $error !== '' ? $error : ('HTTP ' . $http);
-            if ($errno === 22 || ($http >= 400 && $error === '')) {
-                $why = 'HTTP ' . $http . ' از سرور مبدأ' . ($http === 403 ? ' (دسترسی این سرور به فایل مسدود شده)' : ($http === 404 ? ' (فایل در مبدأ نیست)' : ''));
-            } elseif ($errno === 28) {
-                $why = 'زمان انتظار تمام شد (' . $error . ')';
-            } elseif ($errno === 6 || $errno === 7) {
-                $why = 'اتصال به سرور مبدأ برقرار نشد (' . $error . ')';
+        $current = $url;
+        $seen = [];
+        $deadline = microtime(true) + $timeout;
+        $redirect_codes = [301, 302, 303, 307, 308];
+        for ($redirects = 0; $redirects <= 5; $redirects++) {
+            $details = pz_url_details($current);
+            if (empty($details)) {
+                $error = 'redirect target is not a public HTTP(S) URL';
+                break;
             }
-            return ['ok' => false, 'size' => 0, 'error' => $why, 'http' => $http, 'errno' => $errno];
+            if (isset($seen[$current])) {
+                $error = 'redirect loop detected';
+                break;
+            }
+            $seen[$current] = true;
+            if ($redirects > 0) {
+                ftruncate($handle, 0);
+                rewind($handle);
+            }
+            $location = '';
+            $remaining = max(1, (int) ceil($deadline - microtime(true)));
+            $options = [
+                CURLOPT_FILE             => $handle,
+                CURLOPT_RETURNTRANSFER   => false,
+                CURLOPT_FOLLOWLOCATION   => false,
+                CURLOPT_PROTOCOLS        => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+                CURLOPT_REDIR_PROTOCOLS  => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+                CURLOPT_CONNECTTIMEOUT   => min(30, $remaining),
+                CURLOPT_TIMEOUT          => $remaining,
+                CURLOPT_FAILONERROR      => true,
+                CURLOPT_SSL_VERIFYPEER   => true,
+                CURLOPT_SSL_VERIFYHOST   => 2,
+                CURLOPT_USERAGENT        => $user_agent,
+                CURLOPT_REFERER          => $referer,
+                CURLOPT_HTTPHEADER       => ['Accept: */*', 'Accept-Language: fa,en;q=0.8'],
+                CURLOPT_HEADERFUNCTION   => function ($ch, $header) use (&$location) {
+                    if (stripos($header, 'Location:') === 0) {
+                        $location = trim(substr($header, 9));
+                    }
+                    return strlen($header);
+                },
+            ];
+            $pin_options = pz_curl_pin_options($details);
+            if ($pin_options === false) {
+                $error = 'secure DNS pinning is unavailable';
+                break;
+            }
+            foreach ($pin_options as $option => $value) {
+                $options[$option] = $value;
+            }
+            $ch = curl_init($current);
+            if (!curl_setopt_array($ch, $options)) {
+                $error = 'secure cURL options could not be applied';
+                if (PHP_VERSION_ID < 80000) {
+                    curl_close($ch);
+                }
+                break;
+            }
+            $done = curl_exec($ch);
+            $error = curl_error($ch);
+            $errno = curl_errno($ch);
+            $http = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            if (PHP_VERSION_ID < 80000) {
+                curl_close($ch);
+            }
+            if ($done === false || $errno !== 0) {
+                if ($errno === 22 || ($http >= 400 && $error === '')) {
+                    $error = 'HTTP ' . $http . ' از سرور مبدأ' . ($http === 403 ? ' (دسترسی این سرور به فایل مسدود شده)' : ($http === 404 ? ' (فایل در مبدأ نیست)' : ''));
+                } elseif ($errno === 28) {
+                    $error = 'زمان انتظار تمام شد (' . $error . ')';
+                } elseif ($errno === 6 || $errno === 7) {
+                    $error = 'اتصال به سرور مبدأ برقرار نشد (' . $error . ')';
+                }
+                break;
+            }
+            if (in_array($http, $redirect_codes, true)) {
+                if ($location === '') {
+                    $error = 'ریدایرکت مقصد مشخصی ندارد';
+                    break;
+                }
+                if ($redirects >= 5) {
+                    $error = 'حداکثر ۵ ریدایرکت مجاز است';
+                    break;
+                }
+                $next = pz_absolute_redirect_url($location, $current);
+                $from = pz_url_details($current);
+                $to = pz_url_details($next);
+                if (empty($to) || (!empty($from) && $from['scheme'] === 'https' && $to['scheme'] !== 'https')) {
+                    $error = 'مقصد ریدایرکت خصوصی، نامعتبر یا بدون HTTPS است';
+                    break;
+                }
+                $current = $next;
+                continue;
+            }
+            if ($http < 200 || $http >= 300) {
+                $error = 'HTTP ' . $http;
+                break;
+            }
+            $success = true;
+            break;
         }
     } else {
-        // بدون cURL: جریان http (با ignore_errors خاموش، پاسخ 4xx/5xx باز نمی‌شود)
-        $context = stream_context_create([
-            'http' => ['timeout' => $timeout, 'follow_location' => 1, 'max_redirects' => 5, 'user_agent' => $user_agent, 'header' => ($referer !== '' ? "Referer: {$referer}\r\n" : '')],
-            'ssl'  => ['verify_peer' => false, 'verify_peer_name' => false],
-        ]);
-        $source = @fopen($url, 'rb', false, $context);
-        if (!$source) {
-            fclose($handle);
-            @unlink($destination);
-            return ['ok' => false, 'size' => 0, 'error' => 'cannot open url', 'http' => 0];
+        // Stream fallback is safe only for a literal public IP; hostnames require cURL DNS pinning.
+        $details = pz_url_details($url);
+        if (empty($details) || !filter_var($details['host'], FILTER_VALIDATE_IP)) {
+            $error = 'secure cURL DNS pinning is required for hostname downloads';
+        } else {
+            $context = stream_context_create([
+                'http' => ['timeout' => $timeout, 'follow_location' => 0, 'max_redirects' => 0, 'user_agent' => $user_agent, 'header' => ($referer !== '' ? "Referer: {$referer}\r\n" : '')],
+                'ssl'  => ['verify_peer' => true, 'verify_peer_name' => true],
+            ]);
+            unset($http_response_header);
+            $source = @fopen($url, 'rb', false, $context);
+            if (!$source) {
+                $error = 'cannot open url';
+            } else {
+                $response_headers = isset($http_response_header) ? (array) $http_response_header : [];
+                foreach ($response_headers as $header) {
+                    if (preg_match('#^HTTP/[^ ]+\s+(\d{3})#i', (string) $header, $match)) {
+                        $http = (int) $match[1];
+                    }
+                }
+                if ($http >= 200 && $http < 300 && stream_copy_to_stream($source, $handle) !== false) {
+                    $success = true;
+                } else {
+                    $error = 'HTTP ' . $http;
+                }
+                fclose($source);
+            }
         }
-        stream_copy_to_stream($source, $handle);
-        fclose($source);
-        fclose($handle);
     }
 
+    fclose($handle);
+    if (!$success) {
+        @unlink($destination);
+        return ['ok' => false, 'size' => 0, 'error' => $error !== '' ? $error : 'download failed', 'http' => $http];
+    }
     clearstatcache(true, $destination);
     $size = (int) @filesize($destination);
     if ($size <= 0) {
         @unlink($destination);
         return ['ok' => false, 'size' => 0, 'error' => 'empty file', 'http' => $http];
     }
-
     return ['ok' => true, 'size' => $size, 'error' => '', 'http' => $http];
 }
 

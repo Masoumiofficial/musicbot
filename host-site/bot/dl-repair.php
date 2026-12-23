@@ -59,19 +59,33 @@ function dlr_head($url) {
     if ($connect_failures >= 3) {
         return ['code' => 0, 'size' => 0, 'error' => 'اتصال به هاست دانلود برقرار نشد (بررسی متوقف شد)'];
     }
+    if (!function_exists('bm_source_pin_curl')) {
+        return ['code' => 0, 'size' => 0, 'error' => 'HTTPS DNS pinning is unavailable'];
+    }
     $ch = curl_init($url);
-    curl_setopt_array($ch, [
+    if (!curl_setopt_array($ch, [
         CURLOPT_NOBODY         => true,
         CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_FOLLOWLOCATION => true,
-        CURLOPT_MAXREDIRS      => 5,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
         CURLOPT_CONNECTTIMEOUT => 15,
         CURLOPT_TIMEOUT        => 30,
-        CURLOPT_SSL_VERIFYPEER => false,
-        CURLOPT_SSL_VERIFYHOST => false,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
         CURLOPT_USERAGENT      => bm_http_user_agent(),
         CURLOPT_HTTPHEADER     => bm_http_headers(),
-    ]);
+    ])) {
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch);
+        }
+        return ['code' => 0, 'size' => 0, 'error' => 'تنظیمات امن cURL اعمال نشد'];
+    }
+    if (!bm_source_pin_curl($ch, $url, true)) {
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch);
+        }
+        return ['code' => 0, 'size' => 0, 'error' => 'مقصد HEAD، HTTPS عمومی یا DNS قابل pin نیست'];
+    }
     curl_exec($ch);
     $code  = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     $size  = (int) curl_getinfo($ch, CURLINFO_CONTENT_LENGTH_DOWNLOAD);
@@ -91,13 +105,23 @@ function dlr_head($url) {
  * خروجی: code, body, error, errno, type (Content-Type پاسخ)
  */
 function dlr_raw_request($url, array $o = []) {
+    $endpoint = @parse_url((string) $url);
+    if (!is_array($endpoint) || strtolower((string) ($endpoint['scheme'] ?? '')) !== 'https'
+        || empty($endpoint['host']) || !empty($endpoint['user']) || !empty($endpoint['pass'])) {
+        return ['code' => 0, 'body' => '', 'error' => 'HTTPS endpoint required.', 'errno' => 0, 'type' => ''];
+    }
+    if (!function_exists('curl_init') || !function_exists('bm_source_pin_curl')) {
+        return ['code' => 0, 'body' => '', 'error' => 'Secure cURL transport is unavailable.', 'errno' => 0, 'type' => ''];
+    }
     $ch      = curl_init($url);
     $options = [
         CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
         CURLOPT_CONNECTTIMEOUT => 20,
         CURLOPT_TIMEOUT        => isset($o['timeout']) ? (int) $o['timeout'] : 120,
-        CURLOPT_SSL_VERIFYPEER => false,
-        CURLOPT_SSL_VERIFYHOST => false,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
     ];
     if (!empty($o['userpwd'])) {
         $options[CURLOPT_HTTPAUTH] = CURLAUTH_BASIC;
@@ -113,7 +137,18 @@ function dlr_raw_request($url, array $o = []) {
         $options[CURLOPT_POST]       = true;
         $options[CURLOPT_POSTFIELDS] = isset($o['fields']) ? $o['fields'] : '';
     }
-    curl_setopt_array($ch, $options);
+    if (!curl_setopt_array($ch, $options)) {
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch);
+        }
+        return ['code' => 0, 'body' => '', 'error' => 'Secure cURL options could not be applied; credentials were not sent.', 'errno' => 0, 'type' => ''];
+    }
+    if (!bm_source_pin_curl($ch, $url, true)) {
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch);
+        }
+        return ['code' => 0, 'body' => '', 'error' => 'مقصد HTTPS عمومی یا DNS قابل pin نیست؛ درخواست و اعتبارنامه ارسال نشد.', 'errno' => 0, 'type' => ''];
+    }
     $body  = curl_exec($ch);
     $code  = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
     $type  = (string) curl_getinfo($ch, CURLINFO_CONTENT_TYPE);

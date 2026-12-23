@@ -25,6 +25,236 @@ function bm_source_user_agent() {
 }
 
 /**
+ * کلید میزبان مجاز برای دریافت صفحه‌ی مبدأ؛ فقط HTTP(S) روی پورت استاندارد و بدون userinfo.
+ * www و دامنه‌ی ریشه یک مبدأ حساب می‌شوند تا ریدایرکت canonical عادی کار کند.
+ */
+function bm_source_host_key($url) {
+    $parts = @parse_url(trim((string) $url));
+    if (!is_array($parts) || empty($parts['host']) || !empty($parts['user']) || !empty($parts['pass'])) {
+        return '';
+    }
+    $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+    if (!in_array($scheme, ['http', 'https'], true)) {
+        return '';
+    }
+    if (isset($parts['port']) && !(($scheme === 'http' && (int) $parts['port'] === 80) || ($scheme === 'https' && (int) $parts['port'] === 443))) {
+        return '';
+    }
+    $host = strtolower(rtrim(trim((string) $parts['host'], '[]'), '.'));
+    if ($host === '' || $host === 'localhost' || preg_match('/\.(?:localhost|local|internal|test|invalid)$/i', $host)) {
+        return '';
+    }
+    if (filter_var($host, FILTER_VALIDATE_IP)
+        && !filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+        return '';
+    }
+    if (!filter_var($host, FILTER_VALIDATE_IP)
+        && !preg_match('/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/i', $host)) {
+        return '';
+    }
+    return preg_replace('/^www\./i', '', $host);
+}
+
+/** میزبان‌های مبدأ از تنظیمات فعلی؛ تغییر منبع فقط با تغییر تنظیمات مورداعتماد ممکن است. */
+function bm_source_allowed_host_keys() {
+    global $bot_feed_urls, $rssFeedUrl, $bot_source_artist_url, $bot_source_artist_video_url,
+        $bot_source_artist_album_url, $bot_source_artist_podcast_url, $bot_source_artist_remix_url,
+        $bot_source_madahi_url, $bot_fullarchive_sitemap, $bot_auto_video_url, $bot_auto_album_url;
+
+    $urls = [];
+    foreach ([$bot_feed_urls, $rssFeedUrl, $bot_source_artist_url, $bot_source_artist_video_url,
+        $bot_source_artist_album_url, $bot_source_artist_podcast_url, $bot_source_artist_remix_url,
+        $bot_source_madahi_url, $bot_fullarchive_sitemap, $bot_auto_video_url, $bot_auto_album_url] as $value) {
+        foreach (is_array($value) ? $value : [$value] as $url) {
+            if (is_string($url) && trim($url) !== '') {
+                $urls[] = trim($url);
+            }
+        }
+    }
+    // سازگاری برای configهای قدیمی که هنوز آدرس‌های صریح مبدأ را تعریف نکرده‌اند.
+    $urls[] = 'https://www.mybia2music.com/';
+
+    $hosts = [];
+    foreach ($urls as $url) {
+        $key = bm_source_host_key($url);
+        if ($key !== '') {
+            $hosts[$key] = true;
+        }
+    }
+    return array_keys($hosts);
+}
+
+/** تنها URLهای مبدأ تعریف‌شده در config (به‌علاوه‌ی www/apex همان دامنه) قابل درخواست هستند. */
+function bm_source_url_is_allowed($url) {
+    $scheme = strtolower((string) parse_url(trim((string) $url), PHP_URL_SCHEME));
+    $key = bm_source_host_key($url);
+    return $scheme === 'https' && $key !== '' && in_array($key, bm_source_allowed_host_keys(), true);
+}
+
+
+/** Classify literal IPv4/IPv6 addresses, including IPv4-mapped and NAT64 forms. */
+function bm_source_public_ip($ip) {
+    $ip = trim((string) $ip, '[]');
+    if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+        return false;
+    }
+    $flags = FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+        return filter_var($ip, FILTER_VALIDATE_IP, $flags | FILTER_FLAG_IPV4) !== false;
+    }
+    if (!function_exists('inet_pton') || !function_exists('inet_ntop')) {
+        return false;
+    }
+    $packed = @inet_pton($ip);
+    if (!is_string($packed) || strlen($packed) !== 16) {
+        return false;
+    }
+    $prefix = substr($packed, 0, 12);
+    $mapped = str_repeat("\0", 10) . "\xff\xff";
+    $nat64 = @inet_pton('64:ff9b::');
+    if ($prefix === $mapped || (is_string($nat64) && $prefix === substr($nat64, 0, 12))) {
+        $embedded = @inet_ntop(substr($packed, 12, 4));
+        return is_string($embedded) && filter_var($embedded, FILTER_VALIDATE_IP, $flags | FILTER_FLAG_IPV4) !== false;
+    }
+    if ($prefix === str_repeat("\0", 12)
+        || $prefix === (str_repeat("\0", 8) . "\xff\xff\0\0")
+        || substr($packed, 0, 2) === "\x20\x02"
+        || substr($packed, 0, 4) === "\x20\x01\x00\x00"
+        || (ord($packed[0]) & 0xe0) !== 0x20) {
+        return false;
+    }
+    return filter_var($ip, FILTER_VALIDATE_IP, $flags | FILTER_FLAG_IPV6) !== false;
+}
+
+/** Public-only DNS resolution used to pin every outbound cURL request. */
+function bm_source_resolve_public_ips($host) {
+    static $cache = [];
+    $host = strtolower(rtrim(trim((string) $host, '[]'), '.'));
+    if ($host === '') {
+        return [];
+    }
+    if (array_key_exists($host, $cache)) {
+        return $cache[$host];
+    }
+    if (filter_var($host, FILTER_VALIDATE_IP)) {
+        return $cache[$host] = (bm_source_public_ip($host) ? [$host] : []);
+    }
+    if ($host === 'localhost' || preg_match('/\.(?:localhost|local|internal|test|invalid|home|lan|onion)$/i', $host)
+        || !preg_match('/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?))*$/i', $host)) {
+        return $cache[$host] = [];
+    }
+
+    $addresses = [];
+    $unsafe = false;
+    if (function_exists('dns_get_record')) {
+        $types = defined('DNS_A') ? DNS_A : 1;
+        if (defined('DNS_AAAA')) {
+            $types |= DNS_AAAA;
+        }
+        $records = @dns_get_record($host, $types);
+        foreach ((array) $records as $record) {
+            foreach (['ip', 'ipv6'] as $field) {
+                if (!empty($record[$field])) {
+                    $ip = trim((string) $record[$field], '[]');
+                    if (!bm_source_public_ip($ip)) {
+                        $unsafe = true;
+                    } else {
+                        $addresses[] = $ip;
+                    }
+                }
+            }
+        }
+    }
+    if ($unsafe) {
+        return $cache[$host] = [];
+    }
+    if (empty($addresses) && function_exists('gethostbynamel')) {
+        foreach ((array) @gethostbynamel($host) as $ip) {
+            if (!bm_source_public_ip($ip)) {
+                $unsafe = true;
+            } else {
+                $addresses[] = (string) $ip;
+            }
+        }
+    }
+    if ($unsafe || empty($addresses)) {
+        return $cache[$host] = [];
+    }
+    return $cache[$host] = array_values(array_unique($addresses));
+}
+
+/** HTTPS URL details plus public DNS answers; allow_external is only for public, untrusted media URLs. */
+function bm_source_url_details($url, $allow_external = false) {
+    if (!is_string($url) || $url === '' || strlen($url) > 4096
+        || !preg_match('#^https://#i', $url) || filter_var($url, FILTER_VALIDATE_URL) === false) {
+        return [];
+    }
+    $parts = @parse_url($url);
+    if (!is_array($parts) || empty($parts['host']) || isset($parts['user']) || isset($parts['pass'])) {
+        return [];
+    }
+    $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+    $port = isset($parts['port']) ? (int) $parts['port'] : 443;
+    if ($scheme !== 'https' || $port !== 443 || (!$allow_external && !bm_source_url_is_allowed($url))) {
+        return [];
+    }
+    $curl_host = strtolower(trim((string) $parts['host'], '[]'));
+    $normalized_host = strtolower(rtrim($curl_host, '.'));
+    if ($curl_host !== $normalized_host) {
+        return []; // keep the CURLOPT_RESOLVE name identical to the URL authority
+    }
+    $addresses = bm_source_resolve_public_ips($normalized_host);
+    if (empty($addresses)) {
+        return [];
+    }
+    return [
+        'parts' => $parts,
+        'scheme' => $scheme,
+        'host' => $curl_host,
+        'normalized_host' => $normalized_host,
+        'port' => $port,
+        'addresses' => $addresses,
+    ];
+}
+
+/** cURL options that prevent proxy bypass and bind the validated hostname to one public IP. */
+function bm_source_curl_pin_options(array $details) {
+    if (empty($details['host']) || empty($details['addresses']) || !defined('CURLOPT_PROXY')) {
+        return false;
+    }
+    $options = [CURLOPT_PROXY => '']; // do not allow environment-configured proxies to bypass DNS pinning
+    if (filter_var($details['normalized_host'], FILTER_VALIDATE_IP)) {
+        return $options;
+    }
+    if (!defined('CURLOPT_RESOLVE')) {
+        return false; // fail closed when this libcurl cannot pin hostname resolution
+    }
+    $ip = (string) reset($details['addresses']);
+    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+        $ip = '[' . $ip . ']';
+    }
+    $options[CURLOPT_RESOLVE] = [$details['host'] . ':' . (int) $details['port'] . ':' . $ip];
+    return $options;
+}
+
+function bm_source_pin_curl($ch, $url, $allow_external = false) {
+    if (!function_exists('curl_setopt') || !function_exists('bm_source_url_details')) {
+        return false;
+    }
+    $details = bm_source_url_details((string) $url, (bool) $allow_external);
+    $options = empty($details) ? false : bm_source_curl_pin_options($details);
+    if ($options === false) {
+        return false;
+    }
+    foreach ($options as $option => $value) {
+        if (!@curl_setopt($ch, $option, $value)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
  * شناسه‌ی پایدار یک لینک مبدأ برای جلوگیری از تکرار بین auto، ارسال دستی، آرشیو و پست‌ساز.
  * آدرس‌های /{id}/{slug} با شناسه‌ی عددی یکسان، حتی با www، http/https، اسلاگ متفاوت یا query، یک اثر حساب می‌شوند.
  * برای سایر URLها فقط میزبان/مسیر و پارامترهای غیررهگیری نرمال می‌شوند؛ عنوان‌های یکسانِ منابع متفاوت همچنان طبق
@@ -241,48 +471,139 @@ if (!function_exists('bm_source_post_ids_by_urls')) {
  */
 function bm_source_http_get($url, $timeout = 40, array $opts = []) {
     static $memo = [];
-    $url      = (string) $url;
+    $url      = trim((string) $url);
     $use_memo = !array_key_exists('memo', $opts) || !empty($opts['memo']);
+    $allow_external = !empty($opts['allow_external']);
+    $max_bytes = isset($opts['max_bytes']) ? max(1024, min(33554432, (int) $opts['max_bytes'])) : 16777216;
+    $out      = ['body' => '', 'code' => 0, 'error' => '', 'url' => $url];
+    if (!$allow_external && !bm_source_url_is_allowed($url)) {
+        $out['error'] = 'آدرس خارج از دامنه‌های سایت مبدأ تعریف‌شده در تنظیمات است';
+        return $out;
+    }
+    if (empty(bm_source_url_details($url, $allow_external))) {
+        $out['error'] = 'مقصد HTTPS عمومی نیست یا DNS آن قابل pin کردن نیست';
+        return $out;
+    }
     if ($use_memo && isset($memo[$url])) {
         return $memo[$url];
     }
-    $out = ['body' => '', 'code' => 0, 'error' => '', 'url' => $url];
     if (!function_exists('curl_init')) {
         $out['error'] = 'cURL روی سرور فعال نیست';
         return $out;
     }
-    $accept = !empty($opts['accept']) && is_string($opts['accept']) ? $opts['accept'] : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
-    $ch = curl_init((string) $url);
-    curl_setopt_array($ch, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_FOLLOWLOCATION => true,
-        CURLOPT_MAXREDIRS      => 8,
-        CURLOPT_CONNECTTIMEOUT => 15,
-        CURLOPT_TIMEOUT        => (int) $timeout,
-        CURLOPT_SSL_VERIFYPEER => false,
-        CURLOPT_SSL_VERIFYHOST => false,
-        CURLOPT_ENCODING       => '',
-        CURLOPT_USERAGENT      => bm_source_user_agent(),
-        CURLOPT_HTTPHEADER     => [
-            'Accept: ' . $accept,
-            'Accept-Language: fa-IR,fa;q=0.9,en;q=0.7',
-        ],
-    ]);
-    if (!empty($opts['http1']) && defined('CURL_HTTP_VERSION_1_1')) {
-        curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+
+    $accept   = !empty($opts['accept']) && is_string($opts['accept']) ? $opts['accept'] : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+    $deadline = microtime(true) + max(1, (int) $timeout);
+    $current  = $url;
+    $seen     = [];
+    $redirects = 0;
+    $redirect_codes = [301, 302, 303, 307, 308];
+
+    while (true) {
+        if ((!$allow_external && !bm_source_url_is_allowed($current)) || empty($details = bm_source_url_details($current, $allow_external))) {
+            $out['error'] = 'مقصد HTTPS عمومی یا مجاز نیست';
+            return $out;
+        }
+        $pin_options = bm_source_curl_pin_options($details);
+        if ($pin_options === false) {
+            $out['error'] = 'امکان امن pin کردن DNS برای این مقصد وجود ندارد';
+            return $out;
+        }
+        if (isset($seen[$current])) {
+            $out['error'] = 'حلقه‌ی ریدایرکت شناسایی شد';
+            return $out;
+        }
+        $seen[$current] = true;
+        $location = '';
+        $response_body = '';
+        $too_large = false;
+        $remaining = max(1, (int) ceil($deadline - microtime(true)));
+        $ch = curl_init($current);
+        $options = [
+            CURLOPT_RETURNTRANSFER => false,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
+            CURLOPT_CONNECTTIMEOUT => min(15, $remaining),
+            CURLOPT_TIMEOUT        => $remaining,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_ENCODING       => '',
+            CURLOPT_USERAGENT      => bm_source_user_agent(),
+            CURLOPT_HTTPHEADER     => [
+                'Accept: ' . $accept,
+                'Accept-Language: fa-IR,fa;q=0.9,en;q=0.7',
+            ],
+            CURLOPT_HEADERFUNCTION => function ($handle, $header) use (&$location) {
+                if (stripos($header, 'Location:') === 0) {
+                    $location = trim(substr($header, 9));
+                }
+                return strlen($header);
+            },
+            CURLOPT_WRITEFUNCTION => function ($handle, $chunk) use (&$response_body, &$too_large, $max_bytes) {
+                $length = strlen($chunk);
+                if (strlen($response_body) + $length > $max_bytes) {
+                    $too_large = true;
+                    return 0;
+                }
+                $response_body .= $chunk;
+                return $length;
+            },
+        ];
+        foreach ($pin_options as $option => $value) {
+            $options[$option] = $value;
+        }
+        if (!curl_setopt_array($ch, $options)) {
+            if (PHP_VERSION_ID < 80000) {
+                curl_close($ch);
+            }
+            $out['error'] = 'امکان اعمال تنظیمات امن cURL وجود ندارد';
+            return $out;
+        }
+        if (!empty($opts['http1']) && defined('CURL_HTTP_VERSION_1_1')) {
+            curl_setopt($ch, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+        }
+        $done  = curl_exec($ch);
+        $errno = curl_errno($ch);
+        $error = $errno ? (string) curl_error($ch) : '';
+        $code  = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $final = curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch); // از PHP 8 بی‌اثر و در 8.5 منسوخ است
+        }
+        $out['code'] = $code;
+        $out['url']  = is_string($final) && $final !== '' ? $final : $current;
+        if ($too_large) {
+            $out['error'] = 'حجم پاسخ از سقف امن این درخواست بیشتر است';
+            return $out;
+        }
+        if ($error !== '' || $done === false) {
+            $out['error'] = $error !== '' ? $error : 'درخواست cURL ناموفق بود';
+            return $out;
+        }
+        if (!in_array($code, $redirect_codes, true)) {
+            $out['body'] = $response_body;
+            break;
+        }
+        if ($location === '') {
+            $out['error'] = 'پاسخ ریدایرکت مقصدی مشخص نکرد';
+            return $out;
+        }
+        if ($redirects >= 8) {
+            $out['error'] = 'حد مجاز ریدایرکت (۸) تمام شد';
+            return $out;
+        }
+        $next = bm_source_abs_url($location, $out['url']);
+        $from_scheme = strtolower((string) parse_url($out['url'], PHP_URL_SCHEME));
+        $to_scheme   = strtolower((string) parse_url($next, PHP_URL_SCHEME));
+        if ($to_scheme !== 'https' || (!$allow_external && !bm_source_url_is_allowed($next))) {
+            $out['error'] = 'مقصد ریدایرکت خارج از مبدأ مجاز یا بدون HTTPS رد شد';
+            return $out;
+        }
+        $current = $next;
+        $redirects++;
     }
-    $body  = curl_exec($ch);
-    $errno = curl_errno($ch);
-    $out['error'] = $errno ? (string) curl_error($ch) : '';
-    $out['code']  = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    $final        = curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
-    if (is_string($final) && $final !== '') {
-        $out['url'] = $final;
-    }
-    if (PHP_VERSION_ID < 80000) {
-        curl_close($ch); // از PHP 8 بی‌اثر و در 8.5 منسوخ است
-    }
-    $out['body'] = is_string($body) ? $body : '';
+
     if ($use_memo && $out['body'] !== '' && $out['error'] === '' && $out['code'] < 400) {
         if (count($memo) >= 6) {
             array_shift($memo); // صفحه‌های قطعه‌های یک آلبوم زیادند؛ فقط چند تای آخر نگه داشته می‌شود
@@ -294,7 +615,7 @@ function bm_source_http_get($url, $timeout = 40, array $opts = []) {
 
 /**
  * چند GET هم‌زمان (curl_multi) با همان تنظیمات bm_source_http_get — برای خواندن پنج فهرست یک هنرمند در آرشیو با یک رفت‌وبرگشت
- * خروجی: [url => ['body', 'code', 'error', 'url']] به همان ترتیب ورودی؛ اگر curl_multi نبود، پشت‌سرهم خوانده می‌شود
+ * خروجی: [url => ['body', 'code', 'error', 'url']] به همان ترتیب ورودی (حد ۱۶ MB برای هر پاسخ)؛ اگر curl_multi نبود، پشت‌سرهم خوانده می‌شود
  */
 function bm_source_http_get_many(array $urls, $timeout = 40) {
     $out  = [];
@@ -310,37 +631,86 @@ function bm_source_http_get_many(array $urls, $timeout = 40) {
     }
     $multi   = curl_multi_init();
     $handles = [];
+    $responses = [];
+    $max_response_bytes = 16777216; // Match bm_source_http_get's default cap; untrusted pages never buffer without a bound.
     foreach ($urls as $url) {
+        $details = bm_source_url_details($url);
+        $pin_options = empty($details) ? false : bm_source_curl_pin_options($details);
+        if (!bm_source_url_is_allowed($url) || $pin_options === false) {
+            $out[$url] = ['body' => '', 'code' => 0, 'error' => 'آدرس خارج از میزبان مجاز یا DNS عمومیِ قابل pin نیست', 'url' => $url];
+            continue;
+        }
+        $responses[$url] = ['body' => '', 'too_large' => false];
         $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => true,
-            CURLOPT_MAXREDIRS      => 8,
-            CURLOPT_CONNECTTIMEOUT => 15,
-            CURLOPT_TIMEOUT        => (int) $timeout,
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_SSL_VERIFYHOST => false,
+        $options = [
+            CURLOPT_RETURNTRANSFER => false,
+            CURLOPT_WRITEFUNCTION => function ($handle, $chunk) use (&$responses, $url, $max_response_bytes) {
+                $length = strlen($chunk);
+                if (!isset($responses[$url]) || strlen($responses[$url]['body']) + $length > $max_response_bytes) {
+                    if (isset($responses[$url])) {
+                        $responses[$url]['too_large'] = true;
+                    }
+                    return 0;
+                }
+                $responses[$url]['body'] .= $chunk;
+                return $length;
+            },
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
+            CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS,
+            CURLOPT_CONNECTTIMEOUT => min(15, max(1, (int) $timeout)),
+            CURLOPT_TIMEOUT        => max(1, (int) $timeout),
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
             CURLOPT_ENCODING       => '',
             CURLOPT_USERAGENT      => bm_source_user_agent(),
             CURLOPT_HTTPHEADER     => [
                 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
                 'Accept-Language: fa-IR,fa;q=0.9,en;q=0.7',
             ],
-        ]);
+        ];
+        foreach ($pin_options as $option => $value) {
+            $options[$option] = $value;
+        }
+        if (!curl_setopt_array($ch, $options)) {
+            if (PHP_VERSION_ID < 80000) {
+                curl_close($ch);
+            }
+            $out[$url] = ['body' => '', 'code' => 0, 'error' => 'امکان اعمال تنظیمات امن cURL وجود ندارد', 'url' => $url];
+            continue;
+        }
         curl_multi_add_handle($multi, $ch);
         $handles[$url] = $ch;
     }
-    $active = null;
-    do {
-        $status = curl_multi_exec($multi, $active);
-        if ($active) {
-            curl_multi_select($multi, 1.0);
+    if (empty($handles)) {
+        if (PHP_VERSION_ID < 80000) {
+            curl_multi_close($multi);
         }
-    } while ($active && $status === CURLM_OK);
+        return $out;
+    }
+    $active = null;
+    $multi_call_again = defined('CURLM_CALL_MULTI_PERFORM') ? constant('CURLM_CALL_MULTI_PERFORM') : null;
+    do {
+        do {
+            $status = curl_multi_exec($multi, $active);
+        } while ($multi_call_again !== null && $status === $multi_call_again);
+        if ($status !== CURLM_OK) {
+            break;
+        }
+        if ($active && curl_multi_select($multi, 1.0) === -1) {
+            usleep(100000); // avoid a busy loop when libcurl has no selectable file descriptor
+        }
+    } while ($active);
+    $multi_error = $status !== CURLM_OK;
     foreach ($handles as $url => $ch) {
-        $body  = curl_multi_getcontent($ch);
+        $state = isset($responses[$url]) && is_array($responses[$url]) ? $responses[$url] : ['body' => '', 'too_large' => false];
         $errno = curl_errno($ch);
-        $row   = ['body' => is_string($body) ? $body : '', 'code' => (int) curl_getinfo($ch, CURLINFO_HTTP_CODE), 'error' => $errno ? (string) curl_error($ch) : '', 'url' => $url];
+        $row   = [
+            'body' => (!empty($state['too_large']) || $errno !== 0 || $multi_error) ? '' : (string) ($state['body'] ?? ''),
+            'code' => (int) curl_getinfo($ch, CURLINFO_HTTP_CODE),
+            'error' => !empty($state['too_large']) ? 'حجم پاسخ از سقف امن این درخواست بیشتر است' : ($multi_error ? 'curl_multi failed with status ' . (int) $status : ($errno ? (string) curl_error($ch) : '')),
+            'url' => $url,
+        ];
         if ($row['error'] === '' && $row['code'] === 0 && $row['body'] === '') {
             $row['error'] = 'پاسخی از سرور نرسید';
         }
@@ -351,6 +721,10 @@ function bm_source_http_get_many(array $urls, $timeout = 40) {
         curl_multi_remove_handle($multi, $ch);
         if (PHP_VERSION_ID < 80000) {
             curl_close($ch);
+        }
+        if (in_array($row['code'], [301, 302, 303, 307, 308], true)) {
+            // Redirects are repeated through the single-request path, which validates each destination before connecting.
+            $row = bm_source_http_get($url, $timeout, ['memo' => false]);
         }
         $out[$url] = $row;
     }
@@ -385,6 +759,14 @@ function bm_source_feed_items(array $urls, $max = 30) {
             $errors[] = $url . ' → XML معتبر نیست (نه RSS/Atom است نه نقشه‌ی سایت)';
             continue;
         }
+        $feed_host = bm_source_host_key($response['url'] !== '' ? $response['url'] : $url);
+        $same_host_items = [];
+        foreach ($items as $item_url => $title) {
+            if ($feed_host !== '' && bm_source_url_is_allowed($item_url) && bm_source_host_key($item_url) === $feed_host) {
+                $same_host_items[$item_url] = $title;
+            }
+        }
+        $items = $same_host_items;
         if (empty($items)) {
             $errors[] = $url . ' → آیتمی نداشت';
             continue;
@@ -1197,6 +1579,7 @@ function bm_source_artist_listing($html, $base = '') {
         $html = (string) @iconv('UTF-8', 'UTF-8//IGNORE', $html);
     }
     $body = bm_source_body($html);
+    $base_host = bm_source_host_key($base);
 
     // نام هنرمند از عنوان بخش/صفحه: «جدیدترین آهنگ‌های شاهین بنان» / «موزیک ویدیوهای فرزاد فرزین» / «آلبوم‌های رضا بهرام» /
     // «پادکست‌های دی جی داریوش مالمیر» / «ریمیکس‌های محسن چاوشی»
@@ -1219,6 +1602,9 @@ function bm_source_artist_listing($html, $base = '') {
     foreach ($anchors as $anchor) {
         $url   = bm_source_abs_url(html_entity_decode($anchor[2][0], ENT_QUOTES | ENT_HTML5, 'UTF-8'), $base);
         $url   = rtrim($url, '/');
+        if ($base_host === '' || !bm_source_url_is_allowed($url) || bm_source_host_key($url) !== $base_host) {
+            continue; // نپذیرش لینک هم‌شکل روی دامنه‌ی دیگری
+        }
         $key   = preg_match('#/(\d{4,})/[^/]+$#', $url, $key_match) ? $key_match[1] : $url;
         $inner = $anchor[3][0];
         $image = '';

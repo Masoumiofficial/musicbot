@@ -432,21 +432,34 @@ function bmdu_remote_request(array $payload, $timeout = 300) {
     if (!is_string($json)) {
         return ['ok' => false, 'error' => 'ساخت درخواست JSON ناموفق بود.', 'data' => null];
     }
-    $ch = curl_init($origin . '/duplicate-audio.php');
-    curl_setopt_array($ch, [
+    $endpoint_url = $origin . '/duplicate-audio.php';
+    $ch = curl_init($endpoint_url);
+    if (!curl_setopt_array($ch, [
         CURLOPT_POST => true,
         CURLOPT_POSTFIELDS => $json,
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_CONNECTTIMEOUT => 20,
         CURLOPT_TIMEOUT => max(30, (int) $timeout),
         CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
         CURLOPT_SSL_VERIFYPEER => true,
         CURLOPT_SSL_VERIFYHOST => 2,
         CURLOPT_HTTPAUTH => CURLAUTH_BASIC,
         CURLOPT_USERPWD => $userpwd,
         CURLOPT_USERAGENT => 'AhangBan-Duplicate-Audit/1.0',
         CURLOPT_HTTPHEADER => ['Content-Type: application/json; charset=utf-8', 'Accept: application/json'],
-    ]);
+    ])) {
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch);
+        }
+        return ['ok' => false, 'error' => 'تنظیمات امن cURL اعمال نشد؛ اعتبارنامه ارسال نشد.', 'data' => null];
+    }
+    if (!function_exists('bm_source_pin_curl') || !bm_source_pin_curl($ch, $endpoint_url, true)) {
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch);
+        }
+        return ['ok' => false, 'error' => 'هاست دانلود عمومی HTTPS با DNS قابل pin نیست؛ درخواست و اعتبارنامه ارسال نشد.', 'data' => null];
+    }
     $body = curl_exec($ch);
     $error = curl_error($ch);
     $errno = curl_errno($ch);

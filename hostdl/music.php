@@ -76,15 +76,32 @@ if (isset($_GET['ping'])) {
         $info['write_test'] = 'FAILED (mkdir music/_ping)';
     }
 
-    // تست اتصال به سایت مبدأ (فقط هدر)
+    // Probe the source with redirects disabled and the validated public IP pinned.
     foreach (['https://www.mybia2music.com/' => 'source_site'] as $probe_url => $key) {
         if (function_exists('curl_init')) {
+            $details = pz_url_details($probe_url);
+            $pin_options = empty($details) ? false : pz_curl_pin_options($details);
+            if ($pin_options === false) {
+                $info[$key] = ['http' => 0, 'error' => 'public DNS pinning unavailable'];
+                continue;
+            }
             $ch = curl_init($probe_url);
-            curl_setopt_array($ch, [
-                CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => true, CURLOPT_MAXREDIRS => 5,
-                CURLOPT_CONNECTTIMEOUT => 15, CURLOPT_TIMEOUT => 30, CURLOPT_SSL_VERIFYPEER => false, CURLOPT_SSL_VERIFYHOST => false,
+            $options = [
+                CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
+                CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+                CURLOPT_CONNECTTIMEOUT => 15, CURLOPT_TIMEOUT => 30, CURLOPT_SSL_VERIFYPEER => true, CURLOPT_SSL_VERIFYHOST => 2,
                 CURLOPT_USERAGENT => pz_browser_user_agent(),
-            ]);
+            ];
+            foreach ($pin_options as $option => $value) {
+                $options[$option] = $value;
+            }
+            if (!curl_setopt_array($ch, $options)) {
+                if (PHP_VERSION_ID < 80000) {
+                    curl_close($ch);
+                }
+                $info[$key] = ['http' => 0, 'error' => 'secure cURL options could not be applied'];
+                continue;
+            }
             curl_exec($ch);
             $info[$key] = ['http' => (int) curl_getinfo($ch, CURLINFO_HTTP_CODE), 'error' => curl_error($ch)];
             if (PHP_VERSION_ID < 80000) {

@@ -448,12 +448,15 @@ if (!function_exists('bmfa_jobs_table')) {
             return '';
         }
         $home = parse_url(home_url('/'));
-        if (!is_array($home) || empty($home['host'])) {
+        if (!is_array($home) || empty($home['host']) || !empty($home['user']) || !empty($home['pass'])) {
             return '';
         }
         $scheme = !empty($home['scheme']) ? strtolower((string) $home['scheme']) : 'https';
         if (function_exists('is_ssl') && is_ssl()) {
             $scheme = 'https';
+        }
+        if ($scheme !== 'https') {
+            return ''; // worker Basic Auth and token are never sent over plain HTTP
         }
         $port = isset($home['port']) ? (int) $home['port'] : 0;
         if (($scheme === 'http' && $port === 80) || ($scheme === 'https' && $port === 443)) {
@@ -464,8 +467,8 @@ if (!function_exists('bmfa_jobs_table')) {
 
     /** اجرای worker در درخواست HTTP جداگانه؛ با Basic Auth همان ورودی پنل و token اختصاصی صف. */
     function bmfa_job_dispatch($job_id, $token) {
-        if (!function_exists('wp_remote_post') || !function_exists('bm_auth_userpwd')) {
-            return ['ok' => false, 'message' => 'ارسال پس‌زمینه از این سرور در دسترس نیست.'];
+        if (!function_exists('curl_init') || !function_exists('bm_auth_userpwd') || !function_exists('bm_source_pin_curl')) {
+            return ['ok' => false, 'message' => 'ارسال امن worker به cURL و DNS pinning نیاز دارد.'];
         }
         $userpwd = bm_auth_userpwd();
         if ($userpwd === '' || strpos($userpwd, ':') === false) {
@@ -476,26 +479,68 @@ if (!function_exists('bmfa_jobs_table')) {
             return ['ok' => false, 'message' => 'آدرس loopback پنل ساخته نشد.'];
         }
         list($user, $pass) = explode(':', $userpwd, 2);
-        $response = wp_remote_post($url, [
-            'method'      => 'POST',
-            'timeout'     => 0.01,
-            'blocking'    => false,
-            'redirection' => 0,
-            'sslverify'   => true,
-            'headers'     => [
-                'Authorization'  => 'Basic ' . base64_encode($user . ':' . $pass),
-                'X-BMFA-Action'  => 'job_worker',
+        $body = http_build_query([
+            'bmfa'   => 'job_worker',
+            'job_id' => (int) $job_id,
+            'token'  => (string) $token,
+        ], '', '&');
+        $ch = curl_init($url);
+        $options = [
+            CURLOPT_POST           => true,
+            CURLOPT_POSTFIELDS     => $body,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
+            CURLOPT_CONNECTTIMEOUT => 2,
+            CURLOPT_TIMEOUT        => 2,
+            CURLOPT_NOSIGNAL       => true,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_HTTPHEADER     => [
+                'Authorization: Basic ' . base64_encode($user . ':' . $pass),
+                'X-BMFA-Action: job_worker',
+                'Content-Type: application/x-www-form-urlencoded; charset=UTF-8',
+                'Accept: application/json',
             ],
-            'body'        => [
-                'bmfa'   => 'job_worker',
-                'job_id' => (int) $job_id,
-                'token'  => (string) $token,
-            ],
-        ]);
-        if (function_exists('is_wp_error') && is_wp_error($response)) {
-            return ['ok' => false, 'message' => 'درخواست loopback به worker فرستاده نشد: ' . $response->get_error_message()];
+        ];
+        if (defined('CURLOPT_CONNECTTIMEOUT_MS') && defined('CURLOPT_TIMEOUT_MS')) {
+            $options[CURLOPT_CONNECTTIMEOUT_MS] = 750;
+            $options[CURLOPT_TIMEOUT_MS] = 1500;
+            unset($options[CURLOPT_CONNECTTIMEOUT], $options[CURLOPT_TIMEOUT]);
         }
-        return ['ok' => true, 'message' => 'worker راه‌اندازی شد'];
+        if (!curl_setopt_array($ch, $options)) {
+            if (PHP_VERSION_ID < 80000) {
+                curl_close($ch);
+            }
+            return ['ok' => false, 'message' => 'تنظیمات امن cURL اعمال نشد؛ اعتبارنامه worker ارسال نشد.'];
+        }
+        if (!bm_source_pin_curl($ch, $url, true)) {
+            if (PHP_VERSION_ID < 80000) {
+                curl_close($ch);
+            }
+            return ['ok' => false, 'message' => 'مقصد worker، HTTPS عمومی یا DNS قابل pin نیست؛ اعتبارنامه ارسال نشد.'];
+        }
+        $response = curl_exec($ch);
+        $errno = curl_errno($ch);
+        $error = curl_error($ch);
+        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $request_size = defined('CURLINFO_REQUEST_SIZE') ? (int) curl_getinfo($ch, CURLINFO_REQUEST_SIZE) : 0;
+        $upload_size = defined('CURLINFO_SIZE_UPLOAD_T')
+            ? (float) curl_getinfo($ch, CURLINFO_SIZE_UPLOAD_T)
+            : (defined('CURLINFO_SIZE_UPLOAD') ? (float) curl_getinfo($ch, CURLINFO_SIZE_UPLOAD) : 0.0);
+        $primary_ip = defined('CURLINFO_PRIMARY_IP') ? (string) curl_getinfo($ch, CURLINFO_PRIMARY_IP) : '';
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch);
+        }
+        if ($errno === 0 && $status >= 200 && $status < 300) {
+            return ['ok' => true, 'message' => 'worker راه‌اندازی شد'];
+        }
+        // The worker is deliberately long-running. A short timeout is expected after the pinned HTTPS request is sent;
+        // its own endpoint uses ignore_user_abort and the caller can verify progress through job_status.
+        if ($errno === 28 && $request_size > 0 && $upload_size >= strlen($body) && $primary_ip !== '') {
+            return ['ok' => true, 'message' => 'درخواست امن worker به سرور رسید؛ وضعیت صف را برای تأیید بررسی کنید.'];
+        }
+        return ['ok' => false, 'message' => 'درخواست امن worker ناموفق بود' . ($status > 0 ? ' (HTTP ' . $status . ')' : '') . ($error !== '' ? ': ' . $error : '')];
     }
 
     function bmfa_job_set_error($job_id, $message) {
