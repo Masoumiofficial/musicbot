@@ -222,8 +222,8 @@ $site_name = get_bloginfo('name');
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#101321">
 <title>طراح کاور اختصاصی | استودیو آهنگ‌بان</title>
-<link rel="stylesheet" href="<?php echo esc_url($bot_base . '/files/cover-studio.css'); ?>?v=2.0.0">
-<script defer src="<?php echo esc_url($bot_base . '/files/cover-studio.js'); ?>?v=2.0.0"></script>
+<link rel="stylesheet" href="<?php echo esc_url($bot_base . '/files/cover-studio.css'); ?>?v=2.1.0">
+<script defer src="<?php echo esc_url($bot_base . '/files/cover-studio.js'); ?>?v=2.1.0"></script>
 </head>
 <body>
 <main class="cover-app" id="cover-app" data-endpoint="<?php echo esc_url($cover_url); ?>" data-nonce="<?php echo esc_attr($nonce); ?>" data-font="<?php echo esc_url($bot_base . '/files/yekan.woff2'); ?>">
@@ -238,7 +238,7 @@ $site_name = get_bloginfo('name');
     <section class="intro">
         <p class="eyebrow">AHANGBAN · COVER STUDIO</p>
         <h1>کاوری تمیز، با تمرکز روی خودِ آهنگ</h1>
-        <p>نام خواننده و آهنگ را وارد کنید، رنگ و ترکیب‌بندی را انتخاب کنید و نتیجه را همان‌جا ببینید. خروجی فقط شامل تصویر انتزاعی، عنوان و هنرمند است؛ بدون لوگو، برچسب یا نوشته‌های تزئینی.</p>
+        <p>نام خواننده و آهنگ را وارد کنید، رنگ و ترکیب‌بندی را انتخاب کنید و نتیجه را همان‌جا ببینید. حلقه‌های نور، خطوط موجی و طیف صوتی به طرح عمق می‌دهند؛ متن روی کاور به نام آهنگ و هنرمند محدود می‌ماند.</p>
     </section>
 
     <section class="studio-grid" aria-label="طراحی و پیش‌نمایش کاور">
@@ -338,7 +338,7 @@ $site_name = get_bloginfo('name');
                 <span class="preview-live"><i></i> LIVE</span>
             </div>
             <div class="canvas-frame"><canvas id="cover-canvas" width="1080" height="1080" role="img" aria-label="پیش‌نمایش کاور آهنگ"></canvas><div class="canvas-empty" id="canvas-empty"><span aria-hidden="true">♫</span><strong>پیش‌نمایش این‌جا ساخته می‌شود</strong><small>نام خواننده و آهنگ را وارد کنید.</small></div></div>
-            <div class="preview-foot"><span><i></i> PNG · ۱۰۸۰ × ۱۰۸۰</span><span>بدون لوگو یا نوشتهٔ اضافی</span></div>
+            <div class="preview-foot"><span><i></i> PNG · ۱۰۸۰ × ۱۰۸۰</span><span>هندسهٔ نور · موج صوتی</span></div>
             <div class="result-link" id="result-link" hidden></div>
         </section>
     </section>

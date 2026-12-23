@@ -38,11 +38,11 @@
   let renderTimer = 0;
 
   const palettes = {
-    midnight: { a: '#090d1b', b: '#18274a', c: '#505d9c', accent: '#c5b8ff', glow: '#4ed9c8', text: '#fbfaff' },
-    sunset:   { a: '#21131b', b: '#633247', c: '#bc7156', accent: '#ffd19a', glow: '#ff9878', text: '#fff9f2' },
-    mint:     { a: '#071d1e', b: '#104344', c: '#287d71', accent: '#a6f2d9', glow: '#8adfa8', text: '#f2fffa' },
-    rose:     { a: '#211624', b: '#593452', c: '#a85f78', accent: '#ffc1d5', glow: '#f095b7', text: '#fff8fc' },
-    mono:     { a: '#10141a', b: '#303946', c: '#687481', accent: '#e3e8ed', glow: '#a9b8c8', text: '#fcfdff' }
+    midnight: { a: '#11152b', b: '#29235c', c: '#6658c4', accent: '#b6a5ff', glow: '#50d9d0', text: '#fbfaff' },
+    sunset:   { a: '#271629', b: '#713a4a', c: '#bd7654', accent: '#ffd292', glow: '#ff896b', text: '#fff9f2' },
+    mint:     { a: '#0d2827', b: '#174f52', c: '#288d82', accent: '#9af0d9', glow: '#a0e897', text: '#f4fffb' },
+    rose:     { a: '#2a1830', b: '#713d67', c: '#b66d84', accent: '#ffbdd4', glow: '#ef95b8', text: '#fff8fc' },
+    mono:     { a: '#11151d', b: '#343d4a', c: '#667283', accent: '#e2e7ef', glow: '#9db0c8', text: '#fcfdff' }
   };
   const paletteLabels = {
     auto: 'هوشمند', midnight: 'نیمه‌شب', sunset: 'غروب', mint: 'زمردی', rose: 'رز', mono: 'تک‌رنگ'
@@ -96,10 +96,21 @@
     if (songCount) songCount.textContent = `${Array.from(cleanText(songInput.value)).length}/120`;
   }
 
+  function fitRoundedRect(x, y, width, height, radius) {
+    const r = Math.min(radius, width / 2, height / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + width, y, x + width, y + height, r);
+    ctx.arcTo(x + width, y + height, x, y + height, r);
+    ctx.arcTo(x, y + height, x, y, r);
+    ctx.arcTo(x, y, x + width, y, r);
+    ctx.closePath();
+  }
+
   function drawBackground(palette, seed) {
     const gradient = ctx.createLinearGradient(0, 0, W, H);
     gradient.addColorStop(0, palette.a);
-    gradient.addColorStop(.53, palette.b);
+    gradient.addColorStop(.52, palette.b);
     gradient.addColorStop(1, palette.c);
     ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, W, H);
@@ -108,17 +119,29 @@
     for (let i = 0; i < 5; i++) {
       const x = random() * W;
       const y = random() * H;
-      const radius = 170 + random() * 260;
+      const radius = 150 + random() * 310;
       const glow = ctx.createRadialGradient(x, y, 0, x, y, radius);
-      glow.addColorStop(0, rgba(i % 2 ? palette.glow : palette.accent, .13 + random() * .06));
+      glow.addColorStop(0, rgba(i % 2 ? palette.glow : palette.accent, .2 + random() * .08));
       glow.addColorStop(1, rgba(palette.a, 0));
       ctx.fillStyle = glow;
       ctx.fillRect(Math.max(0, x - radius), Math.max(0, y - radius), Math.min(W, radius * 2), Math.min(H, radius * 2));
     }
 
-    const vignette = ctx.createRadialGradient(W / 2, H / 2, 280, W / 2, H / 2, 760);
+    // A fine editorial grid adds texture without competing with the title.
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,.035)';
+    ctx.lineWidth = 1;
+    for (let x = 54; x < W; x += 54) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+    }
+    for (let y = 54; y < H; y += 54) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    }
+    ctx.restore();
+
+    const vignette = ctx.createRadialGradient(W / 2, H / 2, 320, W / 2, H / 2, 800);
     vignette.addColorStop(0, 'rgba(4,6,14,0)');
-    vignette.addColorStop(1, 'rgba(4,6,14,.36)');
+    vignette.addColorStop(1, 'rgba(4,6,14,.2)');
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, W, H);
   }
@@ -133,8 +156,8 @@
 
   function drawAbstractArtwork(palette, seed, variation) {
     const random = randomFrom(seed ^ (variation * 0x45D9F3B));
-    const ink = rgba(palette.accent, .16);
-    const mint = rgba(palette.glow, .12);
+    const ink = rgba(palette.accent, .22);
+    const mint = rgba(palette.glow, .17);
     ctx.save();
 
     if (variation === 1) {
@@ -144,14 +167,14 @@
         strokeEllipse(cx, cy, 115 + i * 25, 190 + i * 18, -.45, .1, Math.PI * 1.62, i % 2 ? mint : ink, 2 + (i % 2));
       }
       ctx.beginPath(); ctx.arc(850, 225, 120 + random() * 70, 0, Math.PI * 2);
-      ctx.fillStyle = rgba(palette.glow, .08); ctx.fill();
+      ctx.fillStyle = rgba(palette.glow, .14); ctx.fill();
     } else if (variation === 2) {
       ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(-.56);
       for (let i = 0; i < 6; i++) {
         const x = -650 + i * 220;
         const band = ctx.createLinearGradient(x, -650, x + 160, 650);
         band.addColorStop(0, rgba(palette.accent, 0));
-        band.addColorStop(.5, rgba(i % 2 ? palette.glow : palette.accent, .14));
+        band.addColorStop(.5, rgba(i % 2 ? palette.glow : palette.accent, .19));
         band.addColorStop(1, rgba(palette.accent, 0));
         ctx.fillStyle = band; ctx.fillRect(x, -650, 128, 1300);
       }
@@ -165,7 +188,7 @@
       for (let i = 0; i < 4; i++) {
         const x = 155 + i * 72;
         ctx.beginPath(); ctx.arc(x, 790 + random() * 55, 11 + random() * 17, 0, Math.PI * 2);
-        ctx.fillStyle = rgba(palette.glow, .12); ctx.fill();
+        ctx.fillStyle = rgba(palette.glow, .16); ctx.fill();
       }
     } else if (variation === 4) {
       for (let i = 0; i < 8; i++) {
@@ -174,7 +197,7 @@
         ctx.strokeStyle = i % 2 ? mint : ink; ctx.lineWidth = 2 + (i % 3); ctx.stroke();
       }
       ctx.beginPath(); ctx.arc(850, 260, 190, 0, Math.PI * 2);
-      ctx.fillStyle = rgba(palette.accent, .055); ctx.fill();
+      ctx.fillStyle = rgba(palette.accent, .085); ctx.fill();
     } else if (variation === 5) {
       for (let i = 0; i < 6; i++) {
         ctx.beginPath();
@@ -190,15 +213,29 @@
         const bend = (index % 2 ? -1 : 1) * (40 + random() * 90);
         ctx.quadraticCurveTo(point[0] + bend, point[1] - bend, point[0], point[1]);
       });
-      ctx.closePath(); ctx.fillStyle = rgba(palette.glow, .06); ctx.fill();
+      ctx.closePath(); ctx.fillStyle = rgba(palette.glow, .085); ctx.fill();
       for (let i = 0; i < 5; i++) {
         strokeEllipse(820, 250, 120 + i * 38, 210 + i * 16, .56, .15, Math.PI * 1.55, i % 2 ? mint : ink, 2);
       }
     }
 
-    // A soft middle veil keeps the official title easy to read without a label or badge.
+    const detailRandom = randomFrom(seed ^ (variation * 0x91E10DA5));
+    const orbitX = variation % 2 ? 850 : 230;
+    const orbitY = 145 + detailRandom() * 90;
+    strokeEllipse(orbitX, orbitY, 118, 52, -.38, .12, Math.PI * 1.7, rgba(palette.accent, .28), 2.5);
+    strokeEllipse(orbitX, orbitY, 148, 67, -.38, Math.PI * .1, Math.PI * 1.1, rgba(palette.glow, .2), 1.5);
+
+    ctx.fillStyle = rgba(palette.text, .28);
+    for (let i = 0; i < 24; i++) {
+      const x = 70 + detailRandom() * 940;
+      const y = 70 + detailRandom() * 940;
+      const radius = .8 + detailRandom() * 2;
+      ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // A subtle veil preserves title contrast while letting the artwork show through.
     const veil = ctx.createRadialGradient(W / 2, 570, 100, W / 2, 570, 560);
-    veil.addColorStop(0, 'rgba(9,11,22,.25)');
+    veil.addColorStop(0, 'rgba(9,11,22,.12)');
     veil.addColorStop(1, 'rgba(9,11,22,0)');
     ctx.fillStyle = veil; ctx.fillRect(0, 0, W, H);
     ctx.restore();
@@ -288,6 +325,76 @@
     ctx.beginPath(); ctx.moveTo(W / 2 - width / 2, y); ctx.lineTo(W / 2 + width / 2, y); ctx.stroke(); ctx.restore();
   }
 
+  function drawGlassPanel(palette) {
+    const x = 72, y = 314, width = 936, height = 600;
+    const shade = ctx.createLinearGradient(x, y, x + width, y + height);
+    shade.addColorStop(0, 'rgba(10,12,23,.38)');
+    shade.addColorStop(1, 'rgba(12,14,26,.2)');
+    fitRoundedRect(x, y, width, height, 44);
+    ctx.fillStyle = shade;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.2)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    fitRoundedRect(x + 12, y + 12, width - 24, height - 24, 34);
+    ctx.strokeStyle = rgba(palette.accent, .12);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.save();
+    ctx.strokeStyle = rgba(palette.glow, .58);
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x + 27, y + 58); ctx.lineTo(x + 27, y + 27); ctx.lineTo(x + 58, y + 27);
+    ctx.moveTo(x + width - 58, y + 27); ctx.lineTo(x + width - 27, y + 27); ctx.lineTo(x + width - 27, y + 58);
+    ctx.moveTo(x + 27, y + height - 58); ctx.lineTo(x + 27, y + height - 27); ctx.lineTo(x + 58, y + height - 27);
+    ctx.moveTo(x + width - 58, y + height - 27); ctx.lineTo(x + width - 27, y + height - 27); ctx.lineTo(x + width - 27, y + height - 58);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawWave(palette, seed, variation) {
+    const random = randomFrom(seed ^ (variation * 0x91E10DA5));
+    ctx.save();
+    ctx.globalAlpha = .18;
+    ctx.lineWidth = 2;
+    for (let line = 0; line < 5; line++) {
+      const base = 854 + line * 10;
+      const phase = random() * Math.PI * 2;
+      ctx.beginPath();
+      for (let x = 0; x <= W; x += 12) {
+        const y = base + Math.sin(x / (65 + line * 13) + phase) * (11 + line * 3) + Math.cos(x / 110 + line) * 7;
+        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = line % 2 ? palette.glow : palette.accent;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawSpectrum(palette, seed, variation) {
+    const random = randomFrom(seed ^ (variation * 0x9E3779B9));
+    const count = 48;
+    const barWidth = 8;
+    const gap = 8;
+    const total = count * (barWidth + gap) - gap;
+    const start = (W - total) / 2;
+    const baseY = 1030;
+    const gradient = ctx.createLinearGradient(start, baseY - 70, start + total, baseY);
+    gradient.addColorStop(0, palette.accent);
+    gradient.addColorStop(.52, palette.glow);
+    gradient.addColorStop(1, rgba(palette.text, .72));
+    ctx.fillStyle = gradient;
+    for (let i = 0; i < count; i++) {
+      const wave = Math.abs(Math.sin((i + variation * 2) * .29) * Math.cos(i * .11));
+      const height = 5 + wave * 42 + random() * 10;
+      fitRoundedRect(start + i * (barWidth + gap), baseY - height, barWidth, height, 4);
+      ctx.fill();
+    }
+  }
+
   function drawCover() {
     const artist = cleanText(artistInput.value);
     const song = cleanText(songInput.value);
@@ -307,6 +414,9 @@
     ctx.clearRect(0, 0, W, H);
     drawBackground(palette, seed);
     drawAbstractArtwork(palette, seed, variation);
+    drawGlassPanel(palette);
+    drawWave(palette, seed, variation);
+    drawSpectrum(palette, seed, variation);
     const title = drawFittedText(song, 850, layout.titleY, 3, layout.titleSize, 54, palette.text, 800);
     let artistY = Math.max(layout.artistY, layout.titleY + title.height / 2 + 58);
     if (artistY > 895) artistY = 895;
