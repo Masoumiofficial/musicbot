@@ -178,6 +178,103 @@ function ps_valid_url($url) {
         && filter_var($url, FILTER_VALIDATE_URL) !== false;
 }
 
+/** میزبان‌های صفحه‌ی آهنگ که ابزار رصد ترند از تنظیمات فعلی اجازه می‌دهد. */
+function ps_trend_source_hosts() {
+    $sources = defined('AHANGBAN_TREND_SOURCES') ? constant('AHANGBAN_TREND_SOURCES') : [
+        'musicdel' => ['endpoint' => 'https://musicdel.ir/feed/', 'item_hosts' => ['https://musicdel.ir/']],
+        'musicsfa' => ['endpoint' => 'https://musics-fa.com/feed/', 'item_hosts' => ['https://musics-fa.com/']],
+    ];
+    if (!is_array($sources)) {
+        return [];
+    }
+    $hosts = [];
+    foreach ($sources as $source) {
+        if (!is_array($source)) {
+            continue;
+        }
+        $urls = array_merge(
+            isset($source['endpoint']) && is_string($source['endpoint']) ? [$source['endpoint']] : [],
+            isset($source['item_hosts']) ? (array) $source['item_hosts'] : []
+        );
+        foreach ($urls as $url) {
+            if (!is_string($url) || !preg_match('#^https://#i', $url)) {
+                continue;
+            }
+            $host = function_exists('bm_source_host_key') ? bm_source_host_key($url) : '';
+            if ($host !== '') {
+                $hosts[$host] = true;
+            }
+        }
+    }
+    return array_keys($hosts);
+}
+
+/** لینک منبع فقط از میزبان‌های HTTPS تعریف‌شده برای Trend Scout پذیرفته می‌شود. */
+function ps_trend_source_url_is_allowed($url) {
+    if (!ps_valid_url($url) || strtolower((string) parse_url($url, PHP_URL_SCHEME)) !== 'https'
+        || !function_exists('bm_source_host_key')) {
+        return false;
+    }
+    $host = bm_source_host_key($url);
+    return $host !== '' && in_array($host, ps_trend_source_hosts(), true);
+}
+
+/** نگه‌داری زمینه‌ی ارجاع از Trend Scout روی پست جدید، بدون استفاده از متای importer. */
+function ps_store_trend_context($post_id) {
+    if (ps_text('trend_context') !== '1' || (int) $post_id <= 0) {
+        return '';
+    }
+    $source_id = sanitize_key(ps_text('trend_source_id'));
+    $source_label = ps_text('trend_source_label');
+    $trend_title = ps_text('trend_title');
+    $version = ps_text('trend_version');
+    $limit_text = function ($value, $limit) {
+        return function_exists('mb_substr')
+            ? mb_substr((string) $value, 0, (int) $limit, 'UTF-8')
+            : substr((string) $value, 0, (int) $limit);
+    };
+    $source_label = $limit_text($source_label, 100);
+    $trend_title = $limit_text($trend_title, 180);
+    $version = $limit_text($version, 180);
+
+    $source_url_raw = ps_in('trend_url');
+    $source_url = is_string($source_url_raw) ? trim($source_url_raw) : '';
+    if (!ps_trend_source_url_is_allowed($source_url)) {
+        $source_url = '';
+    } else {
+        $source_url = esc_url_raw($source_url, ['https']);
+    }
+    $rank_raw = ps_text('trend_rank');
+    $rank = preg_match('/^\d{1,6}$/', $rank_raw) ? (int) $rank_raw : 0;
+    $rank_kind = ps_in('trend_rank_kind') === 'source' ? 'source' : 'position';
+
+    $meta = [
+        '_bm_trend_source_id' => $source_id,
+        '_bm_trend_source_label' => $source_label,
+        '_bm_trend_source_url' => $source_url,
+        '_bm_trend_title' => $trend_title,
+        '_bm_trend_version' => $version,
+    ];
+    if ($rank > 0) {
+        $meta['_bm_trend_rank'] = $rank;
+        $meta['_bm_trend_rank_kind'] = $rank_kind;
+    }
+    foreach ($meta as $key => $value) {
+        if ($value !== '' && $value !== null) {
+            update_post_meta((int) $post_id, $key, $value);
+        }
+    }
+
+    $summary = $source_label !== '' ? $source_label : 'رصد ترند';
+    if ($rank > 0) {
+        $summary .= ' — ' . ($rank_kind === 'source' ? 'رتبه‌ی اعلامی ' : 'ردیف منبع ') . $rank;
+    }
+    if ($source_url !== '') {
+        $summary .= ' — ' . $source_url;
+    }
+    return $summary;
+}
+
 /* =======================================================
  |  فایل‌های آپلودشده: نگه‌داری موقت با آدرس عمومی تا هاست دانلود و وردپرس آن‌ها را بردارند
  * ====================================================== */
@@ -408,7 +505,7 @@ function ps_stage_upload($field, array $kinds, $label) {
 
 /**
  * منبع یک فایل: اگر فایل آپلود شده باشد همان (آدرس موقت)، وگرنه لینک واردشده
- * خروجی: ['url', 'from' => file|link|'', 'size', 'error']
+ * خروجی: ['url', 'from' => file|link|attachment|'', 'size', 'error']
  */
 function ps_source($url_field, $file_field, array $kinds, $label) {
     $upload = ps_stage_upload($file_field, $kinds, $label);
@@ -419,7 +516,29 @@ function ps_source($url_field, $file_field, array $kinds, $label) {
         return ['url' => $upload['url'], 'from' => 'file', 'size' => $upload['size'], 'error' => ''];
     }
 
-    $raw = trim((string) ps_in($url_field));
+    if ($url_field === 'cover_url') {
+        $selected_raw = ps_in('cover_attachment_id');
+        $attachment_id = is_scalar($selected_raw) ? absint($selected_raw) : 0;
+        if ($attachment_id > 0) {
+            $studio_meta = get_post_meta($attachment_id, '_bm_cover_generated', true);
+            $studio_meta = is_string($studio_meta) ? json_decode($studio_meta, true) : null;
+            $attachment_url = wp_get_attachment_url($attachment_id);
+            if (!wp_attachment_is_image($attachment_id) || !is_array($studio_meta) || !$attachment_url
+                || !ps_valid_url($attachment_url)) {
+                return ['url' => '', 'from' => 'attachment', 'size' => 0, 'error' => $label . ': کاور استودیوی انتخاب‌شده معتبر نیست؛ فهرست را تازه کنید و دوباره انتخاب کنید.'];
+            }
+            return [
+                'url' => $attachment_url,
+                'from' => 'attachment',
+                'attachment_id' => $attachment_id,
+                'size' => 0,
+                'error' => '',
+            ];
+        }
+    }
+
+    $raw_value = ps_in($url_field);
+    $raw = is_string($raw_value) ? trim($raw_value) : '';
     if ($raw === '') {
         return ['url' => '', 'from' => '', 'size' => 0, 'error' => ''];
     }
@@ -1125,8 +1244,22 @@ function ps_acf_report_text($acf_sync, $note) {
         . ($note !== '' ? ' — ' . $note : '');
 }
 
-/** تصویر شاخص از آدرس (لینک یا فایل موقت) — کاور مربعی حداکثر $bot_cover_size */
-function ps_featured_image($post_id, $url, $img_name, $title, $alt) {
+/** تصویر شاخص از لینک، فایل موقت یا کاور انتخاب‌شده از استودیو — تصویر قبلی پاک نمی‌شود. */
+function ps_featured_image($post_id, $source, $img_name, $title, $alt) {
+    $attachment_id = is_array($source) && !empty($source['attachment_id']) ? absint($source['attachment_id']) : 0;
+    if ($attachment_id > 0) {
+        $existing = (int) get_post_thumbnail_id((int) $post_id);
+        $success = $existing === $attachment_id || set_post_thumbnail((int) $post_id, $attachment_id);
+        $result = [
+            'success' => (bool) $success,
+            'message' => $success ? 'کاور ساخته‌شده در استودیو از کتابخانه انتخاب شد؛ فایل اصلی و کاورهای قبلی حفظ شدند.' : 'اتصال کاور انتخابی از کتابخانه ناموفق بود.',
+            'id' => $attachment_id,
+        ];
+        update_post_meta((int) $post_id, '_bm_featured_image_result', maybe_serialize($result));
+        return $result;
+    }
+
+    $url = is_array($source) && isset($source['url']) ? (string) $source['url'] : (string) $source;
     if ($url === '') {
         return ['success' => false, 'message' => 'کاوری داده نشد', 'id' => 0];
     }
@@ -1353,6 +1486,10 @@ function ps_run_single() {
     if (is_wp_error($post_id) || !$post_id) {
         return ps_fail($report, 'خطا در ایجاد پست: ' . (is_wp_error($post_id) ? $post_id->get_error_message() : 'نامشخص'));
     }
+    $trend_context = ps_store_trend_context((int) $post_id);
+    if ($trend_context !== '') {
+        ps_row($report, 'منبع ورودی', $trend_context);
+    }
     if (function_exists('bm_song_identity_release_all')) {
         bm_song_identity_release_all(); // کلید هویت همراه پیش‌نویس ذخیره شده؛ انتقال رسانه لازم نیست زیر قفل بماند.
     }
@@ -1405,7 +1542,7 @@ function ps_run_single() {
 
     ps_row($report, 'ACF', ps_acf_sync($post_id, $type));
 
-    $image = ps_featured_image($post_id, $cover['url'], $names['img_name'], $names['title'], $names['alt']);
+    $image = ps_featured_image($post_id, $cover, $names['img_name'], $names['title'], $names['alt']);
     ps_row($report, 'تصویر شاخص', $image['message'], $image['success'] ? 'ok' : ($cover['url'] === '' ? 'warn' : 'error'));
 
     $response = ps_dl_request(ps_dl_endpoint('single'), [
@@ -1592,7 +1729,7 @@ function ps_run_video() {
 
     ps_row($report, 'ACF', ps_acf_sync($post_id, $type));
 
-    $image = ps_featured_image($post_id, $cover['url'], $names['img_name'], $names['title'], $names['alt']);
+    $image = ps_featured_image($post_id, $cover, $names['img_name'], $names['title'], $names['alt']);
     ps_row($report, 'تصویر شاخص', $image['message'], $image['success'] ? 'ok' : ($cover['url'] === '' ? 'warn' : 'error'));
 
     $response = ps_dl_request(ps_dl_endpoint('video'), $dl_fields);
@@ -1835,7 +1972,7 @@ function ps_run_album() {
 
     ps_row($report, 'ACF', ps_acf_sync($post_id, $type));
 
-    $image = ps_featured_image($post_id, $cover['url'], $names['img_name'], $names['title'], $names['alt']);
+    $image = ps_featured_image($post_id, $cover, $names['img_name'], $names['title'], $names['alt']);
     ps_row($report, 'تصویر شاخص', $image['message'], $image['success'] ? 'ok' : ($cover['url'] === '' ? 'warn' : 'error'));
 
     $response = ps_dl_request(ps_dl_endpoint('album'), [

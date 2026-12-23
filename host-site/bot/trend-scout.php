@@ -227,6 +227,7 @@ function bmts_normalize_item(array $item, array $source, $default_url = '', $def
     $keys = bm_song_identity_keys($artist, $identity_song, $isrc, $artist_en, $identity_song_en);
     $rank_raw = $get('rank');
     $rank = preg_match('/^\d{1,6}$/', $rank_raw) ? (int) $rank_raw : 0;
+    $rank_provided = $rank > 0;
     return [
         'artist' => $artist,
         'song' => $song,
@@ -235,10 +236,46 @@ function bmts_normalize_item(array $item, array $source, $default_url = '', $def
         'title' => $title,
         'url' => $url,
         'rank' => $rank,
+        'rank_provided' => $rank_provided,
         'isrc' => $isrc,
         'identity_keys' => $keys,
         'version' => $version,
     ];
+}
+
+function bmts_prefill_text($value, $limit = 120) {
+    $value = is_scalar($value) ? trim(wp_strip_all_tags((string) $value)) : '';
+    return function_exists('mb_substr')
+        ? mb_substr($value, 0, (int) $limit, 'UTF-8')
+        : substr($value, 0, (int) $limit);
+}
+
+/** لینک امنِ انتقال metadata به فرم تک‌آهنگ پست‌ساز؛ هیچ عملیاتی را ارسال/منتشر نمی‌کند. */
+function bmts_postsaz_prefill_url(array $item, array $source) {
+    $script_name = str_replace('\\', '/', (string) ($_SERVER['SCRIPT_NAME'] ?? '/bot/trend-scout.php'));
+    $bot_base = rtrim(str_replace('\\', '/', dirname($script_name)), '/');
+    $root_base = rtrim(str_replace('\\', '/', dirname($bot_base)), '/');
+    $target = ($root_base === '' ? '' : $root_base) . '/postsaz/index.php';
+    $source_url = (string) $item['url'];
+    if (strlen($source_url) > 1500) {
+        $source_url = '';
+    }
+    $params = [
+        'from_trend_scout' => '1',
+        'trend_source_id' => sanitize_key((string) $source['id']),
+        'trend_source_label' => bmts_prefill_text($source['label'], 80),
+        'artist' => bmts_prefill_text($item['artist'], 120),
+        'song' => bmts_prefill_text($item['song'] !== '' ? $item['song'] : $item['title'], 120),
+        'artist_en' => bmts_prefill_text($item['artist_en'], 120),
+        'song_en' => bmts_prefill_text($item['song_en'], 120),
+        'isrc' => bmts_prefill_text($item['isrc'], 32),
+        'trend_title' => bmts_prefill_text($item['title'], 160),
+        'trend_version' => bmts_prefill_text($item['version'], 120),
+        'trend_url' => $source_url,
+        'trend_rank' => (int) $item['rank'] > 0 ? (string) (int) $item['rank'] : '',
+        'trend_rank_kind' => !empty($item['rank_provided']) ? 'source' : 'position',
+    ];
+    return add_query_arg($params, $target);
 }
 
 function bmts_token_headers(array $source, &$error = '') {
@@ -259,7 +296,7 @@ function bmts_token_headers(array $source, &$error = '') {
 }
 
 function bmts_source_cache_key(array $source) {
-    return 'bm_trend_v1_' . substr(hash('sha256', wp_json_encode($source)), 0, 32);
+    return 'bm_trend_v2_' . substr(hash('sha256', wp_json_encode($source)), 0, 32);
 }
 
 function bmts_fetch_source(array $source, $force = false) {
@@ -309,6 +346,7 @@ function bmts_fetch_source(array $source, $force = false) {
             $items[] = bmts_normalize_item($row, $source);
             if ($items[count($items) - 1]['rank'] <= 0) {
                 $items[count($items) - 1]['rank'] = $index + 1;
+                $items[count($items) - 1]['rank_provided'] = false;
             }
         }
     } else {
@@ -316,7 +354,9 @@ function bmts_fetch_source(array $source, $force = false) {
         if (!is_array($feed_items)) {
             return ['items' => [], 'error' => 'XML معتبر RSS/Atom نیست.', 'cached' => false];
         }
+        $position = 0;
         foreach ($feed_items as $url => $title) {
+            ++$position;
             list($artist, $song) = bmts_parse_title_names($title, $source);
             $items[] = bmts_normalize_item([
                 'artist' => $artist,
@@ -330,6 +370,8 @@ function bmts_fetch_source(array $source, $force = false) {
                 'title_order' => $source['title_order'],
                 'title_delimiter' => $source['title_delimiter'],
             ], (string) $url, (string) $title);
+            $items[count($items) - 1]['rank'] = $position;
+            $items[count($items) - 1]['rank_provided'] = false;
         }
     }
 
@@ -422,12 +464,12 @@ $script_url = (string) ($_SERVER['SCRIPT_NAME'] ?? '/bot/trend-scout.php');
 <meta name="theme-color" content="#f6f5fb">
 <title>رصد ترند آهنگ‌ها | استودیو آهنگ‌بان</title>
 <style>
-@font-face{font-family:yekan;src:url("files/yekan.woff2") format("woff2");font-style:normal;font-weight:400;font-display:swap}*{box-sizing:border-box}body{margin:0;background:#f6f5fa;color:#202139;font:14px/1.9 yekan,Tahoma,sans-serif;padding:24px}.wrap{max-width:1180px;margin:0 auto}.head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:18px}.brand{display:flex;align-items:center;gap:12px}.mark{width:46px;height:46px;border-radius:15px;background:#eee9ff;color:#7054dc;display:grid;place-items:center;font-size:25px}.head h1{font-size:22px;margin:0}.head p{font-size:12px;color:#77798e;margin:2px 0 0}.actions{display:flex;gap:8px}.button{border:0;border-radius:10px;padding:10px 14px;background:#7054dc;color:#fff;text-decoration:none;font:700 11px yekan,Tahoma,sans-serif}.button.secondary{background:#ece9f6;color:#4e456c}.notice{background:#fff7e8;border:1px solid #f2dfb7;color:#745720;border-radius:14px;padding:13px 16px;margin-bottom:16px;font-size:12px}.source-card{background:#fff;border:1px solid #e9e7f0;border-radius:16px;margin:14px 0;padding:17px;box-shadow:0 12px 34px #271c4a08}.source-head{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #f0eff5;padding-bottom:10px;margin-bottom:9px}.source-head h2{font-size:16px;margin:0}.source-head small{color:#77798d}.source-error{background:#fff1f0;color:#913f39;border:1px solid #f1c6c1;border-radius:10px;padding:10px 12px;font-size:12px}.empty{background:#fff;border:1px dashed #d8d4e7;border-radius:16px;padding:25px;color:#696a80;text-align:center}.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;min-width:690px}th,td{padding:10px 9px;border-bottom:1px solid #efedf4;text-align:right;vertical-align:top;font-size:12px}th{color:#77798d;font-size:10px;font-weight:700}td strong{font-size:13px}td small{display:block;color:#808296;font-size:10px}.rank{width:40px;font-size:17px;font-weight:800;color:#7255dc}.tag{display:inline-block;padding:3px 8px;border-radius:20px;font-size:10px;line-height:1.7}.tag--duplicate{background:#ffe7e8;color:#a53f49}.tag--possible{background:#fff3d7;color:#8a641a}.tag--unknown{background:#e9f6ef;color:#2d7150}.tag--review{background:#efedf5;color:#666276}.row-link{color:#644bc4;text-decoration:none}.row-link:hover{text-decoration:underline}.source-foot{display:flex;justify-content:space-between;gap:10px;margin-top:8px;color:#89899b;font-size:10px}.back{display:inline-block;margin-top:17px;color:#684ed0;text-decoration:none;font-size:12px}.safety{margin-top:14px;color:#74768c;font-size:11px}@media(max-width:620px){body{padding:12px}.head{align-items:flex-start;flex-direction:column}.source-card{padding:12px}.head h1{font-size:19px}}
+@font-face{font-family:yekan;src:url("files/yekan.woff2") format("woff2");font-style:normal;font-weight:400;font-display:swap}*{box-sizing:border-box}body{margin:0;background:#f6f5fa;color:#202139;font:14px/1.9 yekan,Tahoma,sans-serif;padding:24px}.wrap{max-width:1180px;margin:0 auto}.head{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:18px}.brand{display:flex;align-items:center;gap:12px}.mark{width:46px;height:46px;border-radius:15px;background:#eee9ff;color:#7054dc;display:grid;place-items:center;font-size:25px}.head h1{font-size:22px;margin:0}.head p{font-size:12px;color:#77798e;margin:2px 0 0}.actions{display:flex;gap:8px}.button{border:0;border-radius:10px;padding:10px 14px;background:#7054dc;color:#fff;text-decoration:none;font:700 11px yekan,Tahoma,sans-serif}.button.secondary{background:#ece9f6;color:#4e456c}.notice{background:#fff7e8;border:1px solid #f2dfb7;color:#745720;border-radius:14px;padding:13px 16px;margin-bottom:16px;font-size:12px}.source-card{background:#fff;border:1px solid #e9e7f0;border-radius:16px;margin:14px 0;padding:17px;box-shadow:0 12px 34px #271c4a08}.source-head{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #f0eff5;padding-bottom:10px;margin-bottom:9px}.source-head h2{font-size:16px;margin:0}.source-head small{color:#77798d}.source-error{background:#fff1f0;color:#913f39;border:1px solid #f1c6c1;border-radius:10px;padding:10px 12px;font-size:12px}.empty{background:#fff;border:1px dashed #d8d4e7;border-radius:16px;padding:25px;color:#696a80;text-align:center}.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;min-width:850px}th,td{padding:10px 9px;border-bottom:1px solid #efedf4;text-align:right;vertical-align:top;font-size:12px}th{color:#77798d;font-size:10px;font-weight:700}td strong{font-size:13px}td small{display:block;color:#808296;font-size:10px}.rank{width:40px;font-size:17px;font-weight:800;color:#7255dc}.tag{display:inline-block;padding:3px 8px;border-radius:20px;font-size:10px;line-height:1.7}.tag--duplicate{background:#ffe7e8;color:#a53f49}.tag--possible{background:#fff3d7;color:#8a641a}.tag--unknown{background:#e9f6ef;color:#2d7150}.tag--review{background:#efedf5;color:#666276}.row-link{color:#644bc4;text-decoration:none}.row-link:hover{text-decoration:underline}.source-foot{display:flex;justify-content:space-between;gap:10px;margin-top:8px;color:#89899b;font-size:10px}.row-action{white-space:nowrap}.button.compact{padding:7px 10px;font-size:10px}.rank small{display:block;font-size:9px;font-weight:400;line-height:1.5;color:#85859a;min-width:112px}.back{display:inline-block;margin-top:17px;color:#684ed0;text-decoration:none;font-size:12px}.safety{margin-top:14px;color:#74768c;font-size:11px}@media(max-width:620px){body{padding:12px}.head{align-items:flex-start;flex-direction:column}.source-card{padding:12px}.head h1{font-size:19px}}
 </style>
 </head>
 <body><main class="wrap">
 <header class="head"><div class="brand"><span class="mark">♫</span><div><h1>رصد ترند آهنگ‌ها</h1><p>RSS فقط‌خواندنی · کنترل تکراری · بدون انتشار خودکار</p></div></div><div class="actions"><a class="button" href="<?php echo esc_url(add_query_arg('refresh', '1', $script_url)); ?>">تازه‌سازی منابع</a><a class="button secondary" href="<?php echo esc_url(rtrim(dirname($script_url), '/') . '/dashboard.php'); ?>">داشبورد</a></div></header>
-<div class="notice"><strong>منبع ترند است، نه منبع فایل/کاور:</strong> این صفحه فقط متادیتای RSSهای معرفی‌شده را می‌خواند، آهنگ‌های مشابهِ آرشیو را علامت می‌زند و چیزی منتشر یا دانلود نمی‌کند. فایل صوتی و تصویر فقط از مسیری استفاده شود که مجوزش را دارید؛ کاور اختصاصی را از طراح آهنگ‌بان بسازید.</div>
+<div class="notice"><strong>ترتیب فید، آمار بازدید نیست:</strong> این صفحه فقط متادیتای منابع معرفی‌شده را می‌خواند. عدد RSS جایگاه آهنگ در همان فید است؛ در JSON، رتبه‌ی صریحِ منبع هم تا وقتی تعریفش تأیید نشده آمار بازدید/پخش محسوب نمی‌شود. این ابزار چیزی منتشر یا دانلود نمی‌کند؛ فایل صوتی و تصویر فقط از مسیری استفاده شود که مجوزش را دارید.</div>
 <?php if (!$sources) : ?>
     <section class="empty"><strong>هیچ منبع ترند معتبری فعال نیست.</strong><p>به‌طور پیش‌فرض RSSهای <code dir="ltr">https://musicdel.ir/feed/</code> و <code dir="ltr">https://musics-fa.com/feed/</code> فعال‌اند. اگر <code>AHANGBAN_TREND_SOURCES</code> را در wp-config.php تعریف کرده‌اید، ساختار آن را بررسی کنید؛ تنظیمات و فایل‌های قبلی جایگزین نمی‌شوند.</p><small>راهنما: bot/TREND-SOURCES-SETUP-FA.md</small></section>
 <?php endif; ?>
@@ -439,14 +481,15 @@ $script_url = (string) ($_SERVER['SCRIPT_NAME'] ?? '/bot/trend-scout.php');
         <?php elseif (empty($result['items'])) : ?>
             <div class="source-error">فید خوانده شد اما آیتم قابل نمایش نداشت.</div>
         <?php else : ?>
-            <div class="table-wrap"><table><thead><tr><th>#</th><th>خواننده / آهنگ اصلی</th><th>ISRC / نسخه</th><th>وضعیت آرشیو</th><th>صفحه‌ی منبع</th></tr></thead><tbody>
-            <?php foreach ($result['items'] as $item) : $duplicate = bmts_duplicate_status($item); $kind_class = 'tag--' . $duplicate['kind']; ?>
+            <div class="table-wrap"><table><thead><tr><th>رتبه / ردیف</th><th>خواننده / آهنگ اصلی</th><th>ISRC / نسخه</th><th>وضعیت آرشیو</th><th>صفحه‌ی منبع</th><th>پست‌ساز</th></tr></thead><tbody>
+            <?php foreach ($result['items'] as $item) : $duplicate = bmts_duplicate_status($item); $kind_class = 'tag--' . $duplicate['kind']; $rank_note = !empty($item['rank_provided']) ? 'رتبه‌ی گزارش‌شده؛ معیارش تأیید نشده' : ($source['format'] === 'rss' ? 'جایگاه فید؛ نه بازدید' : 'ردیف پاسخ؛ نه بازدید'); ?>
                 <tr>
-                    <td class="rank"><?php echo (int) $item['rank']; ?></td>
+                    <td class="rank"><?php echo (int) $item['rank']; ?><small><?php echo bmts_h($rank_note); ?></small></td>
                     <td><strong><?php echo bmts_h($item['song'] !== '' ? $item['song'] : $item['title']); ?></strong><small><?php echo bmts_h($item['artist'] !== '' ? $item['artist'] : 'نام خواننده از فید خوانده نشد'); ?><?php echo $item['artist_en'] !== '' ? ' · ' . bmts_h($item['artist_en']) : ''; ?></small></td>
                     <td><?php echo $item['isrc'] !== '' ? '<code dir="ltr">' . bmts_h($item['isrc']) . '</code>' : '—'; ?><?php if ($item['version'] !== '') : ?><small><?php echo bmts_h($item['version']); ?></small><?php endif; ?></td>
                     <td><span class="tag <?php echo esc_attr($kind_class); ?>"><?php echo bmts_h($duplicate['label']); ?></span><?php if (!empty($duplicate['post_id'])) : ?><small><a class="row-link" href="<?php echo esc_url(get_edit_post_link((int) $duplicate['post_id'], '')); ?>" target="_blank" rel="noopener noreferrer">پست #<?php echo (int) $duplicate['post_id']; ?></a></small><?php endif; ?></td>
                     <td><?php if ($item['url'] !== '') : ?><a class="row-link" href="<?php echo esc_url($item['url']); ?>" target="_blank" rel="noopener noreferrer">باز کردن منبع ↗</a><?php else : ?>لینک مجاز/معتبر در فید نبود<?php endif; ?></td>
+                    <td class="row-action"><a class="button secondary compact" href="<?php echo esc_url(bmts_postsaz_prefill_url($item, $source)); ?>" target="_blank" rel="noopener noreferrer">انتقال به پست‌ساز</a></td>
                 </tr>
             <?php endforeach; ?>
             </tbody></table></div>

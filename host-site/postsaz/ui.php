@@ -119,6 +119,27 @@ function ps_ui_media($base, $label, $accept, array $opts = []) {
     echo '<label class="ps-file-btn"><input type="file" name="' . ps_h($base) . '_file" accept="' . ps_h($accept) . '"><span>انتخاب فایل</span></label>';
     echo '<span class="ps-file-name" aria-live="polite"></span>';
     echo '</div>';
+    if (!empty($opts['studio_covers'])) {
+        $covers = isset($GLOBALS['ps_studio_covers']) && is_array($GLOBALS['ps_studio_covers']) ? $GLOBALS['ps_studio_covers'] : [];
+        $studio_url = isset($opts['studio_url']) ? (string) $opts['studio_url'] : '../bot/cover-studio.php';
+        echo '<div class="ps-studio-cover-tools">';
+        echo '<label class="ps-studio-cover-picker"><span class="ps-label">انتخاب کاور ذخیره‌شده در استودیو</span><select name="cover_attachment_id" class="ps-studio-cover-select" data-refresh-url="index.php?ps_action=studio_covers">';
+        echo '<option value="">' . (empty($covers) ? 'هنوز کاوری در استودیو ذخیره نشده' : '— انتخاب کاور —') . '</option>';
+        foreach ($covers as $cover) {
+            if (empty($cover['url'])) {
+                continue;
+            }
+            echo '<option value="' . (int) $cover['id'] . '" data-url="' . ps_h($cover['url']) . '">' . ps_h($cover['label']) . '</option>';
+        }
+        echo '</select></label>';
+        echo '<div class="ps-studio-cover-actions">';
+        echo '<button type="button" class="ps-btn ps-btn-light" data-refresh-studio-covers>به‌روزرسانی فهرست</button>';
+        echo '<a class="ps-btn ps-btn-light" href="' . ps_h($studio_url) . '" data-studio-base="' . ps_h($studio_url) . '" target="_blank" rel="noopener noreferrer">ساخت کاور تازه</a>';
+        echo '</div>';
+        echo '<img class="ps-studio-cover-preview" alt="پیش‌نمایش کاور انتخاب‌شده" hidden>';
+        echo '<small class="ps-studio-cover-status ps-hint" role="status" aria-live="polite">پس از ساخت کاور، فهرست را تازه کنید و تصویر را انتخاب کنید؛ نسخه‌ی قبلی در کتابخانه حذف نمی‌شود.</small>';
+        echo '</div>';
+    }
     if ($hint !== '') {
         echo '<small class="ps-hint">' . ps_h($hint) . '</small>';
     }

@@ -11,6 +11,9 @@
 
   const artistInput = document.getElementById('artist');
   const songInput = document.getElementById('song');
+  const promoEnabledInput = document.getElementById('promo-enabled');
+  const promoLabelInput = document.getElementById('promo-label');
+  const promoCtaInput = document.getElementById('promo-cta');
   const paletteInput = document.getElementById('palette');
   const variationInput = document.getElementById('variation');
   const targetInput = document.getElementById('target-post');
@@ -314,6 +317,83 @@
     return { lines: chosen, size, height: chosen.length * lineHeight };
   }
 
+  function drawPromoBadge(palette, label) {
+    const text = cleanText(label).slice(0, 48);
+    if (!text) return;
+
+    ctx.save();
+    ctx.direction = 'rtl';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    let fontSize = 22;
+    ctx.font = `700 ${fontSize}px AhangbanYekan, Tahoma, sans-serif`;
+    while (fontSize > 16 && ctx.measureText(text).width > 460) {
+      fontSize -= 1;
+      ctx.font = `700 ${fontSize}px AhangbanYekan, Tahoma, sans-serif`;
+    }
+    const textWidth = Math.min(ctx.measureText(text).width, 460);
+    const width = Math.max(238, Math.min(590, textWidth + 88));
+    const height = 54;
+    const x = (W - width) / 2;
+    const y = 224;
+    fitRoundedRect(x, y, width, height, height / 2);
+    ctx.fillStyle = rgba(palette.a, .78);
+    ctx.fill();
+    ctx.strokeStyle = rgba(palette.accent, .58);
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(x + width - 27, y + height / 2, 5, 0, Math.PI * 2);
+    ctx.fillStyle = palette.glow;
+    ctx.fill();
+    ctx.font = `700 ${fontSize}px AhangbanYekan, Tahoma, sans-serif`;
+    ctx.fillStyle = palette.text;
+    ctx.shadowColor = 'rgba(0,0,0,.18)';
+    ctx.shadowBlur = 8;
+    ctx.fillText(text, W / 2 - 7, y + height / 2, width - 76);
+    ctx.restore();
+  }
+
+  function drawPromoCallToAction(palette, callToAction) {
+    const text = cleanText(callToAction).slice(0, 48);
+    if (!text) return;
+
+    ctx.save();
+    ctx.direction = 'rtl';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    let fontSize = 25;
+    ctx.font = `700 ${fontSize}px AhangbanYekan, Tahoma, sans-serif`;
+    while (fontSize > 17 && ctx.measureText(text).width > 430) {
+      fontSize -= 1;
+      ctx.font = `700 ${fontSize}px AhangbanYekan, Tahoma, sans-serif`;
+    }
+    const textWidth = Math.min(ctx.measureText(text).width, 430);
+    const width = Math.max(292, Math.min(610, textWidth + 105));
+    const height = 58;
+    const x = (W - width) / 2;
+    const y = 922;
+    const fill = ctx.createLinearGradient(x, y, x + width, y + height);
+    fill.addColorStop(0, palette.accent);
+    fill.addColorStop(1, palette.glow);
+    fitRoundedRect(x, y, width, height, height / 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = rgba(palette.text, .55);
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x + 29, y + 20);
+    ctx.lineTo(x + 29, y + 38);
+    ctx.lineTo(x + 43, y + 29);
+    ctx.closePath();
+    ctx.fillStyle = palette.a;
+    ctx.fill();
+    ctx.font = `700 ${fontSize}px AhangbanYekan, Tahoma, sans-serif`;
+    ctx.fillText(text, W / 2 + 12, y + height / 2, width - 78);
+    ctx.restore();
+  }
+
   function drawAccent(palette, variation, artistY) {
     const width = variation % 2 ? 76 : 54;
     const y = artistY - 56;
@@ -361,7 +441,7 @@
     ctx.globalAlpha = .18;
     ctx.lineWidth = 2;
     for (let line = 0; line < 5; line++) {
-      const base = 854 + line * 10;
+      const base = 820 + line * 9;
       const phase = random() * Math.PI * 2;
       ctx.beginPath();
       for (let x = 0; x <= W; x += 12) {
@@ -381,7 +461,7 @@
     const gap = 8;
     const total = count * (barWidth + gap) - gap;
     const start = (W - total) / 2;
-    const baseY = 1030;
+    const baseY = 1052;
     const gradient = ctx.createLinearGradient(start, baseY - 70, start + total, baseY);
     gradient.addColorStop(0, palette.accent);
     gradient.addColorStop(.52, palette.glow);
@@ -403,6 +483,9 @@
     if (!hasNames) { ready = false; return false; }
 
     const variation = Math.max(1, Math.min(6, parseInt(variationInput.value, 10) || 1));
+    const promoEnabled = !!(promoEnabledInput && promoEnabledInput.checked);
+    const promoLabel = promoLabelInput ? cleanText(promoLabelInput.value).slice(0, 48) : '';
+    const promoCta = promoCtaInput ? cleanText(promoCtaInput.value).slice(0, 48) : '';
     const requestedPalette = paletteInput.value || 'auto';
     const trackSeed = hashString(`${artist}\u001f${song}`);
     const seed = hashString(`${artist}\u001f${song}\u001f${variation}`);
@@ -417,16 +500,19 @@
     drawGlassPanel(palette);
     drawWave(palette, seed, variation);
     drawSpectrum(palette, seed, variation);
+    if (promoEnabled) drawPromoBadge(palette, promoLabel);
     const title = drawFittedText(song, 850, layout.titleY, 3, layout.titleSize, 54, palette.text, 800);
     let artistY = Math.max(layout.artistY, layout.titleY + title.height / 2 + 58);
     if (artistY > 895) artistY = 895;
     drawAccent(palette, variation, artistY);
     drawFittedText(artist, 810, artistY, 2, layout.artistSize, 29, palette.accent, 700);
+    if (promoEnabled) drawPromoCallToAction(palette, promoCta);
     ctx.restore();
 
-    canvas.setAttribute('aria-label', `کاور ${song} از ${artist}`);
+    const promoDescription = promoEnabled ? [promoLabel, promoCta].filter(Boolean).join('، ') : '';
+    canvas.setAttribute('aria-label', `کاور ${song} از ${artist}${promoDescription ? `؛ پیام تبلیغاتی: ${promoDescription}` : ''}`);
     ready = true;
-    return { palette: paletteKey, variation, titleLines: title.lines.length };
+    return { palette: paletteKey, variation, titleLines: title.lines.length, promo: promoEnabled };
   }
 
   function scheduleRender() {
@@ -556,6 +642,9 @@
     const song = cleanText(songInput.value);
     const palette = paletteInput.value || 'auto';
     const variation = variationInput.value || '1';
+    const promoEnabled = !!(promoEnabledInput && promoEnabledInput.checked);
+    const promoLabel = promoLabelInput ? cleanText(promoLabelInput.value).slice(0, 48) : '';
+    const promoCta = promoCtaInput ? cleanText(promoCtaInput.value).slice(0, 48) : '';
     const postId = targetInput.value || '0';
     const filename = safeFilename();
     let replaceExisting = false;
@@ -579,6 +668,9 @@
       data.append('song', song);
       data.append('palette', palette);
       data.append('variation', variation);
+      data.append('promo_enabled', promoEnabled ? '1' : '0');
+      data.append('promo_label', promoLabel);
+      data.append('promo_cta', promoCta);
       data.append('post_id', postId);
       data.append('attach', attach ? '1' : '0');
       data.append('replace', replaceExisting ? '1' : '0');
@@ -665,6 +757,11 @@
     input.addEventListener('input', () => { updateTextCounts(); scheduleRender(); });
     input.addEventListener('change', () => { updateTextCounts(); scheduleRender(); });
   });
+  [promoLabelInput, promoCtaInput].filter(Boolean).forEach(input => {
+    input.addEventListener('input', scheduleRender);
+    input.addEventListener('change', scheduleRender);
+  });
+  if (promoEnabledInput) promoEnabledInput.addEventListener('change', scheduleRender);
   downloadButton.addEventListener('click', downloadPng);
   form.addEventListener('submit', savePng);
 

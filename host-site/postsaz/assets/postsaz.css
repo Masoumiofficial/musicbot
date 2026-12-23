@@ -288,6 +288,72 @@ textarea {
     opacity: 0.55;
 }
 
+.ps-studio-cover-tools {
+    display: grid;
+    grid-template-columns: minmax(230px, 1fr) auto;
+    align-items: end;
+    gap: 8px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--ps-line);
+    border-radius: 8px;
+    background: #fafafa;
+}
+
+.ps-studio-cover-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.ps-studio-cover-picker select {
+    width: 100%;
+}
+
+.ps-studio-cover-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.ps-studio-cover-actions .ps-btn {
+    padding: 6px 10px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.ps-studio-cover-preview {
+    display: block;
+    width: 96px;
+    height: 96px;
+    object-fit: cover;
+    border: 1px solid var(--ps-line);
+    border-radius: 8px;
+    background: #fff;
+}
+
+.ps-studio-cover-preview[hidden] {
+    display: none;
+}
+
+.ps-studio-cover-status {
+    grid-column: 1 / -1;
+}
+
+.ps-trend-context p {
+    margin: 4px 0;
+}
+
+@media (max-width: 760px) {
+    .ps-studio-cover-tools {
+        grid-template-columns: 1fr;
+    }
+
+    .ps-studio-cover-actions {
+        align-items: center;
+    }
+}
+
 /* ---------- بخش بازشونده ---------- */
 .ps-more {
     border: 1px solid var(--ps-line);

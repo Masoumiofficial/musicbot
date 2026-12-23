@@ -112,6 +112,13 @@ button { color: inherit; }
 .two-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .text-field { min-width: 0; }
 .char-count { color: #778194; font: 10px/1.5 Arial, sans-serif; direction: ltr; unicode-bidi: isolate; }
+.promo-section { padding: 12px; border: 1px solid rgba(181,166,255,.15); border-radius: 13px; background: linear-gradient(135deg, rgba(156,139,255,.07), rgba(77,202,178,.035)); }
+.promo-toggle { display: inline-flex; align-items: center; gap: 6px; color: #b8c0d0; font-size: 9px; cursor: pointer; }
+.promo-toggle input { width: 15px; height: 15px; margin: 0; accent-color: #a697f6; }
+.promo-section .field-label { margin-bottom: 5px; }
+.promo-section .field-heading .field-label { margin-bottom: 0; }
+.promo-section .two-fields { gap: 9px; }
+.promo-section .field-help { margin-top: 8px; }
 
 .palette-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; }
 .palette-option {

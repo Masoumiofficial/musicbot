@@ -96,6 +96,10 @@ function bmcs_save_cover() {
     if ($artist === '' || $song === '') {
         bmcs_json(422, ['success' => false, 'message' => 'نام خواننده و نام اصلی آهنگ را وارد کنید.']);
     }
+    $promo_enabled = isset($_POST['promo_enabled']) && is_string($_POST['promo_enabled'])
+        && wp_unslash($_POST['promo_enabled']) === '1';
+    $promo_label = bmcs_text_field('promo_label', 48);
+    $promo_cta = bmcs_text_field('promo_cta', 48);
 
     $palette = isset($_POST['palette']) && is_string($_POST['palette']) ? sanitize_key(wp_unslash($_POST['palette'])) : 'auto';
     if (!in_array($palette, ['auto', 'midnight', 'sunset', 'mint', 'rose', 'mono'], true)) {
@@ -168,11 +172,14 @@ function bmcs_save_cover() {
     ]);
     update_post_meta($attachment_id, '_wp_attachment_image_alt', sanitize_text_field('کاور اختصاصی آهنگ ' . $song . ' از ' . $artist . '، طراحی آهنگ‌بان'));
     update_post_meta($attachment_id, '_bm_cover_generated', wp_json_encode([
-        'engine' => 'ahangban-clean-v2',
+        'engine' => 'ahangban-promo-v3',
         'artist' => $artist,
         'song' => $song,
         'palette' => $palette,
         'variation' => $variation,
+        'promo_enabled' => $promo_enabled,
+        'promo_label' => $promo_label,
+        'promo_cta' => $promo_cta,
         'created_gmt' => gmdate('c'),
     ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
@@ -213,6 +220,15 @@ $posts = get_posts([
     'order' => 'DESC',
     'suppress_filters' => true,
 ]);
+$prefill_artist = isset($_GET['artist']) && is_string($_GET['artist']) ? sanitize_text_field(wp_unslash($_GET['artist'])) : '';
+$prefill_song = isset($_GET['song']) && is_string($_GET['song']) ? sanitize_text_field(wp_unslash($_GET['song'])) : '';
+if (function_exists('mb_substr')) {
+    $prefill_artist = mb_substr($prefill_artist, 0, 120, 'UTF-8');
+    $prefill_song = mb_substr($prefill_song, 0, 120, 'UTF-8');
+} else {
+    $prefill_artist = substr($prefill_artist, 0, 120);
+    $prefill_song = substr($prefill_song, 0, 120);
+}
 $nonce = wp_create_nonce('bm_cover_studio_save');
 $site_name = get_bloginfo('name');
 ?><!doctype html>
@@ -237,8 +253,8 @@ $site_name = get_bloginfo('name');
 
     <section class="intro">
         <p class="eyebrow">AHANGBAN · COVER STUDIO</p>
-        <h1>کاوری تمیز، با تمرکز روی خودِ آهنگ</h1>
-        <p>نام خواننده و آهنگ را وارد کنید، رنگ و ترکیب‌بندی را انتخاب کنید و نتیجه را همان‌جا ببینید. حلقه‌های نور، خطوط موجی و طیف صوتی به طرح عمق می‌دهند؛ متن روی کاور به نام آهنگ و هنرمند محدود می‌ماند.</p>
+        <h1>کاور حرفه‌ای با پیام تبلیغاتی هدفمند</h1>
+        <p>نام خواننده و آهنگ را وارد کنید، رنگ و ترکیب‌بندی را انتخاب کنید و پیام کوتاه تبلیغاتی را برای همان کمپین ویرایش کنید. برچسب و دعوت به شنیدن روی طرح می‌نشینند، بی‌آنکه نام اثر و هنرمند را تحت‌الشعاع قرار دهند.</p>
     </section>
 
     <section class="studio-grid" aria-label="طراحی و پیش‌نمایش کاور">
@@ -282,13 +298,43 @@ $site_name = get_bloginfo('name');
                 <div class="two-fields">
                     <div class="text-field">
                         <div class="field-heading"><label class="field-label" for="artist">خواننده / هنرمند</label><span class="char-count" id="artist-count">0/120</span></div>
-                        <input id="artist" name="artist" type="text" maxlength="120" autocomplete="off" dir="auto" placeholder="مثلاً محسن یگانه" aria-describedby="artist-count" required>
+                        <input id="artist" name="artist" type="text" maxlength="120" autocomplete="off" dir="auto" placeholder="مثلاً محسن یگانه" aria-describedby="artist-count" value="<?php echo esc_attr($prefill_artist); ?>" required>
                     </div>
                     <div class="text-field">
                         <div class="field-heading"><label class="field-label" for="song">نام اصلی آهنگ</label><span class="char-count" id="song-count">0/120</span></div>
-                        <input id="song" name="song" type="text" maxlength="120" autocomplete="off" dir="auto" placeholder="مثلاً بهت قول میدم" aria-describedby="song-count" required>
+                        <input id="song" name="song" type="text" maxlength="120" autocomplete="off" dir="auto" placeholder="مثلاً بهت قول میدم" aria-describedby="song-count" value="<?php echo esc_attr($prefill_song); ?>" required>
                     </div>
                 </div>
+            </section>
+
+            <section class="field-section promo-section" aria-label="پیام تبلیغاتی روی کاور">
+                <div class="field-heading">
+                    <span class="field-label">پیام تبلیغاتی روی کاور</span>
+                    <label class="promo-toggle" for="promo-enabled"><input id="promo-enabled" type="checkbox" name="promo_enabled" value="1" checked><span>نمایش روی طرح</span></label>
+                </div>
+                <div class="two-fields">
+                    <div class="text-field">
+                        <label class="field-label" for="promo-label">برچسب کوتاه</label>
+                        <input id="promo-label" name="promo_label" type="text" maxlength="48" autocomplete="off" dir="auto" list="promo-label-options" value="پیشنهاد آهنگ‌بان" aria-describedby="promo-help">
+                    </div>
+                    <div class="text-field">
+                        <label class="field-label" for="promo-cta">دعوت به شنیدن</label>
+                        <input id="promo-cta" name="promo_cta" type="text" maxlength="48" autocomplete="off" dir="auto" list="promo-cta-options" value="همین حالا گوش دهید" aria-describedby="promo-help">
+                    </div>
+                </div>
+                <datalist id="promo-label-options">
+                    <option value="پیشنهاد آهنگ‌بان"></option>
+                    <option value="تازه منتشر شد"></option>
+                    <option value="منتخب امروز"></option>
+                    <option value="حس خوب این لحظه"></option>
+                </datalist>
+                <datalist id="promo-cta-options">
+                    <option value="همین حالا گوش دهید"></option>
+                    <option value="به فهرستتان اضافه کنید"></option>
+                    <option value="با هدفون گوش کنید"></option>
+                    <option value="کشف صدای تازه"></option>
+                </datalist>
+                <p class="field-help" id="promo-help">پیشنهادها قابل ویرایش‌اند؛ ادعاهای زمان‌مند، محبوبیت یا انتخاب سردبیر را فقط وقتی به‌کار ببرید که تأیید شده باشند.</p>
             </section>
 
             <section class="field-section" aria-label="رنگ‌بندی">
@@ -329,7 +375,7 @@ $site_name = get_bloginfo('name');
             <p class="live-status" id="cover-status" role="status" aria-live="polite">نام‌ها را وارد کنید تا طرح ساخته شود.</p>
             <input type="hidden" name="bm_cover_action" value="save">
             <?php wp_nonce_field('bm_cover_studio_save', '_bm_cover_nonce', false); ?>
-            <p class="privacy-note">خروجی PNG با اندازهٔ ۱۰۸۰×۱۰۸۰ است. روی طرح فقط نام آهنگ و هنرمند دیده می‌شود؛ فایل قبلی هنگام جایگزینی در رسانه‌ها محفوظ می‌ماند.</p>
+            <p class="privacy-note">خروجی PNG با اندازهٔ ۱۰۸۰×۱۰۸۰ است. پیام تبلیغاتی کوتاه اختیاری و قابل‌ویرایش است تا با کمپین هماهنگ شود؛ نام آهنگ و هنرمند همچنان محور طرح‌اند. فایل قبلی هنگام جایگزینی در رسانه‌ها محفوظ می‌ماند.</p>
         </form>
 
         <section class="preview-card" aria-labelledby="preview-title">

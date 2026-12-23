@@ -37,7 +37,9 @@
                 }
             });
         });
-        activateTab((location.hash || '#single').replace('#', ''));
+        var trendContext = document.querySelector('.ps-trend-context[data-ps-default-tab]');
+        var defaultTab = trendContext ? '#' + trendContext.getAttribute('data-ps-default-tab') : '#single';
+        activateTab((location.hash || defaultTab).replace('#', ''));
         window.addEventListener('hashchange', function () {
             activateTab((location.hash || '#single').replace('#', ''));
         });
@@ -48,26 +50,170 @@
         var input = box.querySelector('input[type="file"]');
         var label = box.querySelector('.ps-file-name');
         var urlInput = box.querySelector('.ps-media-url');
+        var coverSelect = box.querySelector('.ps-studio-cover-select');
+        var coverPreview = box.querySelector('.ps-studio-cover-preview');
+        var coverStatus = box.querySelector('.ps-studio-cover-status');
+        var refreshCovers = box.querySelector('[data-refresh-studio-covers]');
+        var studioLink = box.querySelector('[data-studio-base]');
+        var form = box.closest('form');
         if (!input) {
             return;
         }
-        input.addEventListener('change', function () {
-            var file = input.files && input.files[0];
-            if (file) {
-                var size = file.size > 1048576 ? (file.size / 1048576).toFixed(1) + ' MB' : Math.round(file.size / 1024) + ' KB';
-                label.textContent = file.name + ' (' + size + ')';
-                box.classList.add('has-file');
-                if (urlInput) {
-                    urlInput.placeholder = 'فایل آپلودی استفاده می‌شود';
+
+        function hideCoverPreview() {
+            if (coverPreview) {
+                coverPreview.hidden = true;
+                coverPreview.removeAttribute('src');
+            }
+        }
+
+        function updateStudioLink() {
+            if (!studioLink || !form) {
+                return;
+            }
+            var artist = form.querySelector('[name="artist"]');
+            var song = form.querySelector('[name="song"]');
+            try {
+                var target = new URL(studioLink.getAttribute('data-studio-base') || '../bot/cover-studio.php', window.location.href);
+                if (artist && artist.value.trim()) {
+                    target.searchParams.set('artist', artist.value.trim());
+                } else {
+                    target.searchParams.delete('artist');
                 }
-            } else {
-                label.textContent = '';
+                if (song && song.value.trim()) {
+                    target.searchParams.set('song', song.value.trim());
+                } else {
+                    target.searchParams.delete('song');
+                }
+                studioLink.href = target.toString();
+            } catch (e) {
+                /* Keep the working relative link if URL is unavailable. */
+            }
+        }
+
+        if (input) {
+            input.addEventListener('change', function () {
+                var file = input.files && input.files[0];
+                if (file) {
+                    if (coverSelect) {
+                        coverSelect.value = '';
+                    }
+                    hideCoverPreview();
+                    if (urlInput) {
+                        urlInput.placeholder = 'فایل آپلودی استفاده می‌شود';
+                    }
+                    var size = file.size > 1048576 ? (file.size / 1048576).toFixed(1) + ' MB' : Math.round(file.size / 1024) + ' KB';
+                    label.textContent = file.name + ' (' + size + ')';
+                    box.classList.add('has-file');
+                } else {
+                    label.textContent = '';
+                    box.classList.remove('has-file');
+                    if (urlInput) {
+                        urlInput.placeholder = 'https://...';
+                    }
+                }
+            });
+        }
+
+        if (coverSelect) {
+            coverSelect.addEventListener('change', function () {
+                var selected = coverSelect.options[coverSelect.selectedIndex];
+                var url = selected ? selected.getAttribute('data-url') || '' : '';
+                if (input) {
+                    input.value = '';
+                }
+                if (label) {
+                    label.textContent = '';
+                }
                 box.classList.remove('has-file');
                 if (urlInput) {
+                    urlInput.value = url;
                     urlInput.placeholder = 'https://...';
+                    urlInput.dispatchEvent(new Event('input', { bubbles: true }));
                 }
-            }
-        });
+                if (coverPreview && url) {
+                    coverPreview.src = url;
+                    coverPreview.hidden = false;
+                } else {
+                    hideCoverPreview();
+                }
+            });
+        }
+
+        if (urlInput && coverSelect) {
+            urlInput.addEventListener('input', function () {
+                var selected = coverSelect.options[coverSelect.selectedIndex];
+                var selectedUrl = selected ? selected.getAttribute('data-url') || '' : '';
+                if (!selectedUrl || selectedUrl !== urlInput.value.trim()) {
+                    coverSelect.value = '';
+                    hideCoverPreview();
+                } else if (coverPreview) {
+                    coverPreview.src = selectedUrl;
+                    coverPreview.hidden = false;
+                }
+            });
+        }
+
+        if (refreshCovers && coverSelect) {
+            refreshCovers.addEventListener('click', function () {
+                var endpoint = coverSelect.getAttribute('data-refresh-url') || 'index.php?ps_action=studio_covers';
+                var current = coverSelect.value;
+                var requestUrl;
+                try {
+                    requestUrl = new URL(endpoint, window.location.href);
+                    requestUrl.searchParams.set('_', String(Date.now()));
+                } catch (e) {
+                    if (coverStatus) coverStatus.textContent = 'آدرس تازه‌سازی فهرست نامعتبر است.';
+                    return;
+                }
+                refreshCovers.disabled = true;
+                if (coverStatus) coverStatus.textContent = 'در حال دریافت کاورهای ذخیره‌شده…';
+                fetch(requestUrl.toString(), { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+                    .then(function (response) {
+                        if (!response.ok) throw new Error('HTTP ' + response.status);
+                        return response.json();
+                    })
+                    .then(function (covers) {
+                        if (!Array.isArray(covers)) throw new Error('پاسخ فهرست نامعتبر است');
+                        while (coverSelect.options.length) coverSelect.remove(0);
+                        var placeholder = document.createElement('option');
+                        placeholder.value = '';
+                        placeholder.textContent = covers.length ? '— انتخاب کاور —' : 'هنوز کاوری در استودیو ذخیره نشده';
+                        coverSelect.appendChild(placeholder);
+                        covers.forEach(function (cover) {
+                            if (!cover || !cover.id || typeof cover.url !== 'string' || !cover.url) return;
+                            var option = document.createElement('option');
+                            option.value = String(cover.id);
+                            option.setAttribute('data-url', cover.url);
+                            option.textContent = typeof cover.label === 'string' ? cover.label : 'کاور استودیو';
+                            coverSelect.appendChild(option);
+                        });
+                        if (current) {
+                            coverSelect.value = current;
+                        }
+                        if (coverStatus) {
+                            coverStatus.textContent = covers.length ? 'فهرست کاورها به‌روز شد؛ تصویر تازه را انتخاب کنید.' : 'هنوز کاوری در استودیو ذخیره نشده است.';
+                        }
+                    })
+                    .catch(function () {
+                        if (coverStatus) coverStatus.textContent = 'فهرست تازه نشد؛ ورود پنل و اتصال را بررسی کنید.';
+                    })
+                    .finally(function () {
+                        refreshCovers.disabled = false;
+                    });
+            });
+        }
+
+        if (studioLink && form) {
+            updateStudioLink();
+            ['artist', 'song'].forEach(function (name) {
+                var field = form.querySelector('[name="' + name + '"]');
+                if (field) {
+                    field.addEventListener('input', updateStudioLink);
+                    field.addEventListener('change', updateStudioLink);
+                }
+            });
+        }
     });
 
     /* ---------- دسته‌های پیش‌فرض با تغییر نوع اثر ---------- */
