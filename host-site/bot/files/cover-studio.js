@@ -7,32 +7,54 @@
   if (!app || !form || !canvas) return;
 
   const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) return;
+
   const artistInput = document.getElementById('artist');
   const songInput = document.getElementById('song');
   const paletteInput = document.getElementById('palette');
   const variationInput = document.getElementById('variation');
   const targetInput = document.getElementById('target-post');
+  const postSearch = document.getElementById('post-search');
   const attachInput = document.getElementById('attach-cover');
-  const replaceInput = document.getElementById('replace-cover');
-  const replaceRow = document.getElementById('replace-row');
+  const artistCount = document.getElementById('artist-count');
+  const songCount = document.getElementById('song-count');
+  const targetHelp = document.getElementById('target-help');
+  const targetState = document.getElementById('target-state');
+  const noPostResults = document.getElementById('no-post-results');
   const downloadButton = document.getElementById('download-cover');
   const saveButton = document.getElementById('save-cover');
   const status = document.getElementById('cover-status');
   const emptyState = document.getElementById('canvas-empty');
   const resultLink = document.getElementById('result-link');
+  const paletteButtons = Array.from(document.querySelectorAll('[data-palette]'));
+  const layoutButtons = Array.from(document.querySelectorAll('[data-variation]'));
+  const busyControls = Array.from(form.querySelectorAll('input:not([type="hidden"]), select, button'));
   const W = 1080;
   const H = 1080;
+  const PALETTE_NAMES = ['midnight', 'sunset', 'mint', 'rose', 'mono'];
   let ready = false;
+  let busy = false;
+  let fontLoadedWhileBusy = false;
   let renderTimer = 0;
 
   const palettes = {
-    midnight: { a: '#11152b', b: '#29235c', c: '#6658c4', accent: '#b6a5ff', glow: '#50d9d0', text: '#fbfaff' },
-    sunset:   { a: '#271629', b: '#713a4a', c: '#bd7654', accent: '#ffd292', glow: '#ff896b', text: '#fff9f2' },
-    mint:     { a: '#0d2827', b: '#174f52', c: '#288d82', accent: '#9af0d9', glow: '#a0e897', text: '#f4fffb' },
-    rose:     { a: '#2a1830', b: '#713d67', c: '#b66d84', accent: '#ffbdd4', glow: '#ef95b8', text: '#fff8fc' },
-    mono:     { a: '#11151d', b: '#343d4a', c: '#667283', accent: '#e2e7ef', glow: '#9db0c8', text: '#fcfdff' }
+    midnight: { a: '#090d1b', b: '#18274a', c: '#505d9c', accent: '#c5b8ff', glow: '#4ed9c8', text: '#fbfaff' },
+    sunset:   { a: '#21131b', b: '#633247', c: '#bc7156', accent: '#ffd19a', glow: '#ff9878', text: '#fff9f2' },
+    mint:     { a: '#071d1e', b: '#104344', c: '#287d71', accent: '#a6f2d9', glow: '#8adfa8', text: '#f2fffa' },
+    rose:     { a: '#211624', b: '#593452', c: '#a85f78', accent: '#ffc1d5', glow: '#f095b7', text: '#fff8fc' },
+    mono:     { a: '#10141a', b: '#303946', c: '#687481', accent: '#e3e8ed', glow: '#a9b8c8', text: '#fcfdff' }
   };
-  const paletteNames = Object.keys(palettes);
+  const paletteLabels = {
+    auto: 'هوشمند', midnight: 'نیمه‌شب', sunset: 'غروب', mint: 'زمردی', rose: 'رز', mono: 'تک‌رنگ'
+  };
+  const compositions = {
+    1: { titleY: 520, artistY: 744, titleSize: 94, artistSize: 44 },
+    2: { titleY: 560, artistY: 782, titleSize: 86, artistSize: 42 },
+    3: { titleY: 455, artistY: 664, titleSize: 92, artistSize: 43 },
+    4: { titleY: 605, artistY: 814, titleSize: 84, artistSize: 40 },
+    5: { titleY: 500, artistY: 720, titleSize: 90, artistSize: 42 },
+    6: { titleY: 550, artistY: 764, titleSize: 88, artistSize: 42 }
+  };
 
   function hashString(value) {
     let hash = 2166136261;
@@ -57,36 +79,141 @@
   function rgba(hex, alpha) {
     const raw = String(hex).replace('#', '');
     const full = raw.length === 3 ? raw.split('').map(ch => ch + ch).join('') : raw;
-    const number = parseInt(full, 16);
-    return `rgba(${(number >> 16) & 255},${(number >> 8) & 255},${number & 255},${alpha})`;
+    const value = parseInt(full, 16);
+    return `rgba(${(value >> 16) & 255},${(value >> 8) & 255},${value & 255},${alpha})`;
   }
 
   function cleanText(value) {
     return String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
   }
 
-  function fitRoundedRect(x, y, width, height, radius) {
-    const r = Math.min(radius, width / 2, height / 2);
+  function normalizeSearch(value) {
+    return cleanText(value).toLocaleLowerCase().replace(/[يى]/g, 'ی').replace(/ك/g, 'ک');
+  }
+
+  function updateTextCounts() {
+    if (artistCount) artistCount.textContent = `${Array.from(cleanText(artistInput.value)).length}/120`;
+    if (songCount) songCount.textContent = `${Array.from(cleanText(songInput.value)).length}/120`;
+  }
+
+  function drawBackground(palette, seed) {
+    const gradient = ctx.createLinearGradient(0, 0, W, H);
+    gradient.addColorStop(0, palette.a);
+    gradient.addColorStop(.53, palette.b);
+    gradient.addColorStop(1, palette.c);
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, W, H);
+
+    const random = randomFrom(seed ^ 0xA17B4C21);
+    for (let i = 0; i < 5; i++) {
+      const x = random() * W;
+      const y = random() * H;
+      const radius = 170 + random() * 260;
+      const glow = ctx.createRadialGradient(x, y, 0, x, y, radius);
+      glow.addColorStop(0, rgba(i % 2 ? palette.glow : palette.accent, .13 + random() * .06));
+      glow.addColorStop(1, rgba(palette.a, 0));
+      ctx.fillStyle = glow;
+      ctx.fillRect(Math.max(0, x - radius), Math.max(0, y - radius), Math.min(W, radius * 2), Math.min(H, radius * 2));
+    }
+
+    const vignette = ctx.createRadialGradient(W / 2, H / 2, 280, W / 2, H / 2, 760);
+    vignette.addColorStop(0, 'rgba(4,6,14,0)');
+    vignette.addColorStop(1, 'rgba(4,6,14,.36)');
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function strokeEllipse(x, y, rx, ry, rotation, start, end, color, width) {
     ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + width, y, x + width, y + height, r);
-    ctx.arcTo(x + width, y + height, x, y + height, r);
-    ctx.arcTo(x, y + height, x, y, r);
-    ctx.arcTo(x, y, x + width, y, r);
-    ctx.closePath();
+    ctx.ellipse(x, y, rx, ry, rotation, start, end);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.stroke();
+  }
+
+  function drawAbstractArtwork(palette, seed, variation) {
+    const random = randomFrom(seed ^ (variation * 0x45D9F3B));
+    const ink = rgba(palette.accent, .16);
+    const mint = rgba(palette.glow, .12);
+    ctx.save();
+
+    if (variation === 1) {
+      const cx = 205 + random() * 90;
+      const cy = 255 + random() * 110;
+      for (let i = 0; i < 9; i++) {
+        strokeEllipse(cx, cy, 115 + i * 25, 190 + i * 18, -.45, .1, Math.PI * 1.62, i % 2 ? mint : ink, 2 + (i % 2));
+      }
+      ctx.beginPath(); ctx.arc(850, 225, 120 + random() * 70, 0, Math.PI * 2);
+      ctx.fillStyle = rgba(palette.glow, .08); ctx.fill();
+    } else if (variation === 2) {
+      ctx.save(); ctx.translate(W / 2, H / 2); ctx.rotate(-.56);
+      for (let i = 0; i < 6; i++) {
+        const x = -650 + i * 220;
+        const band = ctx.createLinearGradient(x, -650, x + 160, 650);
+        band.addColorStop(0, rgba(palette.accent, 0));
+        band.addColorStop(.5, rgba(i % 2 ? palette.glow : palette.accent, .14));
+        band.addColorStop(1, rgba(palette.accent, 0));
+        ctx.fillStyle = band; ctx.fillRect(x, -650, 128, 1300);
+      }
+      ctx.restore();
+      strokeEllipse(820, 300, 230, 120, .25, 0, Math.PI * 1.8, mint, 3);
+    } else if (variation === 3) {
+      const cx = 840, cy = 235;
+      for (let i = 0; i < 7; i++) {
+        strokeEllipse(cx, cy, 95 + i * 31, 95 + i * 31, 0, Math.PI * .05, Math.PI * 1.76, i % 2 ? mint : ink, 2);
+      }
+      for (let i = 0; i < 4; i++) {
+        const x = 155 + i * 72;
+        ctx.beginPath(); ctx.arc(x, 790 + random() * 55, 11 + random() * 17, 0, Math.PI * 2);
+        ctx.fillStyle = rgba(palette.glow, .12); ctx.fill();
+      }
+    } else if (variation === 4) {
+      for (let i = 0; i < 8; i++) {
+        const x = 100 + i * 130;
+        ctx.beginPath(); ctx.moveTo(x, 120); ctx.bezierCurveTo(x - 70, 390, x + 90, 620, x + 20, 950);
+        ctx.strokeStyle = i % 2 ? mint : ink; ctx.lineWidth = 2 + (i % 3); ctx.stroke();
+      }
+      ctx.beginPath(); ctx.arc(850, 260, 190, 0, Math.PI * 2);
+      ctx.fillStyle = rgba(palette.accent, .055); ctx.fill();
+    } else if (variation === 5) {
+      for (let i = 0; i < 6; i++) {
+        ctx.beginPath();
+        ctx.moveTo(-80, 210 + i * 72);
+        ctx.bezierCurveTo(270, 30 + i * 58, 620, 470 + i * 31, 1160, 190 + i * 80);
+        ctx.strokeStyle = i % 2 ? mint : ink; ctx.lineWidth = 3; ctx.stroke();
+      }
+      strokeEllipse(280, 810, 210, 100, -.35, .1, Math.PI * 1.9, rgba(palette.glow, .13), 4);
+    } else {
+      const points = [[-100, 290], [360, -80], [790, 115], [1180, 470], [700, 910], [240, 850]];
+      ctx.beginPath(); ctx.moveTo(points[0][0], points[0][1]);
+      points.slice(1).forEach((point, index) => {
+        const bend = (index % 2 ? -1 : 1) * (40 + random() * 90);
+        ctx.quadraticCurveTo(point[0] + bend, point[1] - bend, point[0], point[1]);
+      });
+      ctx.closePath(); ctx.fillStyle = rgba(palette.glow, .06); ctx.fill();
+      for (let i = 0; i < 5; i++) {
+        strokeEllipse(820, 250, 120 + i * 38, 210 + i * 16, .56, .15, Math.PI * 1.55, i % 2 ? mint : ink, 2);
+      }
+    }
+
+    // A soft middle veil keeps the official title easy to read without a label or badge.
+    const veil = ctx.createRadialGradient(W / 2, 570, 100, W / 2, 570, 560);
+    veil.addColorStop(0, 'rgba(9,11,22,.25)');
+    veil.addColorStop(1, 'rgba(9,11,22,0)');
+    ctx.fillStyle = veil; ctx.fillRect(0, 0, W, H);
+    ctx.restore();
   }
 
   function longWordLines(word, maxWidth) {
-    const segments = Array.from(word);
+    const chars = Array.from(word);
     const lines = [];
     let line = '';
-    for (const segment of segments) {
-      const test = line + segment;
-      if (line && ctx.measureText(test).width > maxWidth) {
-        lines.push(line);
-        line = segment;
+    for (const char of chars) {
+      const candidate = line + char;
+      if (line && ctx.measureText(candidate).width > maxWidth) {
+        lines.push(line); line = char;
       } else {
-        line = test;
+        line = candidate;
       }
     }
     if (line) lines.push(line);
@@ -102,10 +229,7 @@
     let line = '';
     for (const word of words) {
       const candidate = line ? `${line} ${word}` : word;
-      if (ctx.measureText(candidate).width <= maxWidth) {
-        line = candidate;
-        continue;
-      }
+      if (ctx.measureText(candidate).width <= maxWidth) { line = candidate; continue; }
       if (line) lines.push(line);
       if (ctx.measureText(word).width <= maxWidth) {
         line = word;
@@ -117,307 +241,145 @@
       if (lines.length >= maxLines) return null;
     }
     if (line) lines.push(line);
-    return lines.length <= maxLines ? lines : null;
+    return lines.length && lines.length <= maxLines ? lines : null;
   }
 
-  function drawFittedText(text, maxWidth, centerY, maxLines, startingSize, minSize, color) {
+  function drawFittedText(text, maxWidth, centerY, maxLines, startingSize, minSize, color, weight = 800) {
     let chosen = null;
     let size = startingSize;
-    for (; size >= minSize; size -= 3) {
+    for (; size >= minSize; size -= 2) {
       chosen = wrapText(text, maxWidth, size, maxLines);
       if (chosen) break;
     }
     if (!chosen) {
-      size = minSize;
-      chosen = wrapText(text, maxWidth, size, 5) || [cleanText(text).slice(0, 36)];
+      for (size = Math.max(18, minSize - 2); size >= 18; size -= 2) {
+        chosen = wrapText(text, maxWidth, size, maxLines + 2);
+        if (chosen) break;
+      }
+    }
+    if (!chosen) {
+      size = 18;
+      chosen = wrapText(text, maxWidth, size, 8) || [cleanText(text)];
     }
     ctx.save();
     ctx.direction = 'rtl';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `800 ${size}px AhangbanYekan, Tahoma, sans-serif`;
+    ctx.font = `${weight} ${size}px AhangbanYekan, Tahoma, sans-serif`;
     ctx.fillStyle = color;
-    ctx.shadowColor = 'rgba(0,0,0,.22)';
-    ctx.shadowBlur = 20;
-    ctx.shadowOffsetY = 5;
-    const lineHeight = size * 1.42;
+    ctx.shadowColor = 'rgba(0,0,0,.24)';
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 4;
+    const lineHeight = size * 1.36;
     const top = centerY - ((chosen.length - 1) * lineHeight) / 2;
     chosen.forEach((line, index) => ctx.fillText(line, W / 2, top + index * lineHeight, maxWidth));
     ctx.restore();
-    return { lines: chosen, size };
+    return { lines: chosen, size, height: chosen.length * lineHeight };
   }
 
-  function drawBackground(palette, seed) {
-    const gradient = ctx.createLinearGradient(0, 0, W, H);
-    gradient.addColorStop(0, palette.a);
-    gradient.addColorStop(.52, palette.b);
-    gradient.addColorStop(1, palette.c);
-    ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, W, H);
-
-    const random = randomFrom(seed ^ 0xA17B4C21);
-    for (let i = 0; i < 5; i++) {
-      const x = random() * W;
-      const y = random() * H;
-      const radius = 150 + random() * 310;
-      const glow = ctx.createRadialGradient(x, y, 0, x, y, radius);
-      glow.addColorStop(0, rgba(i % 2 ? palette.glow : palette.accent, .2 + random() * .08));
-      glow.addColorStop(1, rgba(palette.a, 0));
-      ctx.fillStyle = glow;
-      ctx.fillRect(Math.max(0, x - radius), Math.max(0, y - radius), Math.min(W, radius * 2), Math.min(H, radius * 2));
-    }
-
-    // Fine, low-contrast grid gives the abstract art a designed/editorial texture.
-    ctx.save();
-    ctx.strokeStyle = 'rgba(255,255,255,.035)';
-    ctx.lineWidth = 1;
-    for (let x = 54; x < W; x += 54) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
-    }
-    for (let y = 54; y < H; y += 54) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  function drawGeometry(palette, seed, variation) {
-    const random = randomFrom(seed ^ (variation * 0x45D9F3B));
-    const centerX = 190 + random() * 700;
-    const centerY = 180 + random() * 680;
-    const baseRadius = 230 + random() * 180;
-
-    ctx.save();
-    ctx.translate(centerX, centerY);
-    ctx.rotate((random() - .5) * .7);
-    for (let ring = 0; ring < 7; ring++) {
-      ctx.beginPath();
-      ctx.ellipse(0, 0, baseRadius + ring * 24, baseRadius * (.57 + ring * .045), random() * Math.PI, .1, Math.PI * 1.78);
-      ctx.strokeStyle = rgba(ring % 2 ? palette.glow : palette.accent, .08 + (ring % 3) * .025);
-      ctx.lineWidth = 2 + (ring % 2);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // A few large, translucent discs and a broken spectrum ring.
-    for (let i = 0; i < 4; i++) {
-      const x = random() * W;
-      const y = random() * H;
-      const radius = 20 + random() * 100;
-      const disc = ctx.createRadialGradient(x - radius * .3, y - radius * .35, 0, x, y, radius);
-      disc.addColorStop(0, rgba(i % 2 ? palette.accent : palette.glow, .15));
-      disc.addColorStop(1, rgba(palette.a, .01));
-      ctx.fillStyle = disc;
-      ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
-    }
-
-    const orbitX = 760 + random() * 100;
-    const orbitY = 260 + random() * 440;
-    ctx.save();
-    ctx.strokeStyle = rgba(palette.accent, .28);
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(orbitX, orbitY, 178, random() * Math.PI, Math.PI * 1.85);
-    ctx.stroke();
-    ctx.strokeStyle = rgba(palette.glow, .2);
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(orbitX, orbitY, 208, Math.PI * .1, Math.PI * 1.1);
-    ctx.stroke();
-    ctx.restore();
-
-    // Small star points are deterministic for the same song and layout variation.
-    ctx.fillStyle = rgba(palette.text, .3);
-    for (let i = 0; i < 26; i++) {
-      const x = 70 + random() * 940;
-      const y = 70 + random() * 940;
-      const radius = .8 + random() * 2.1;
-      ctx.beginPath(); ctx.arc(x, y, radius, 0, Math.PI * 2); ctx.fill();
-    }
-  }
-
-  function drawWave(palette, seed, variation) {
-    const random = randomFrom(seed ^ (variation * 0x91E10DA5));
-    ctx.save();
-    ctx.globalAlpha = .18;
-    ctx.lineWidth = 2;
-    for (let line = 0; line < 5; line++) {
-      const base = 770 + line * 12;
-      ctx.beginPath();
-      for (let x = 0; x <= W; x += 12) {
-        const y = base + Math.sin((x / (65 + line * 13)) + random() * .025) * (11 + line * 3) + Math.cos(x / 110 + line) * 7;
-        if (x === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      }
-      ctx.strokeStyle = line % 2 ? palette.glow : palette.accent;
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  function drawSpectrum(palette, seed, variation) {
-    const random = randomFrom(seed ^ (variation * 0x9E3779B9));
-    const count = 48;
-    const barWidth = 8;
-    const gap = 8;
-    const total = count * (barWidth + gap) - gap;
-    const start = (W - total) / 2;
-    const baseY = 919;
-    const gradient = ctx.createLinearGradient(start, baseY - 70, start + total, baseY);
-    gradient.addColorStop(0, palette.accent);
-    gradient.addColorStop(.52, palette.glow);
-    gradient.addColorStop(1, rgba(palette.text, .72));
-    ctx.fillStyle = gradient;
-    for (let i = 0; i < count; i++) {
-      const wave = Math.abs(Math.sin((i + variation * 2) * .29) * Math.cos(i * .11));
-      const height = 5 + wave * 47 + random() * 12;
-      const x = start + i * (barWidth + gap);
-      fitRoundedRect(x, baseY - height, barWidth, height, 4);
-      ctx.fill();
-    }
-  }
-
-  function drawBrand(palette) {
-    ctx.save();
-    ctx.textAlign = 'right';
-    ctx.direction = 'rtl';
-    ctx.textBaseline = 'middle';
-    ctx.font = '800 43px AhangbanYekan, Tahoma, sans-serif';
-    ctx.fillStyle = palette.text;
-    ctx.fillText('آهنگ‌بان', 981, 96);
-    ctx.textAlign = 'left';
-    ctx.direction = 'ltr';
-    ctx.font = '700 12px Arial, sans-serif';
-    ctx.fillStyle = rgba(palette.text, .72);
-    ctx.letterSpacing = '2px';
-    ctx.fillText('ORIGINAL ARTWORK', 92, 95);
-
-    ctx.strokeStyle = rgba(palette.text, .35);
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(94, 137); ctx.lineTo(986, 137); ctx.stroke();
-
-    ctx.textAlign = 'center';
-    ctx.direction = 'rtl';
-    ctx.font = '700 18px AhangbanYekan, Tahoma, sans-serif';
-    ctx.fillStyle = rgba(palette.text, .72);
-    ctx.fillText('طراحی اختصاصی برای هر قطعه', W / 2, 991);
-    ctx.restore();
-  }
-
-  function drawCard(palette) {
-    const x = 88, y = 330, width = 904, height = 480;
-    const shade = ctx.createLinearGradient(x, y, x + width, y + height);
-    shade.addColorStop(0, 'rgba(10,12,23,.35)');
-    shade.addColorStop(1, 'rgba(12,14,26,.16)');
-    fitRoundedRect(x, y, width, height, 52);
-    ctx.fillStyle = shade;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,.2)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.fillStyle = palette.accent;
-    ctx.arc(W / 2, y + 72, 5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.textAlign = 'center';
-    ctx.direction = 'ltr';
-    ctx.textBaseline = 'middle';
-    ctx.font = '700 13px Arial, sans-serif';
-    ctx.letterSpacing = '2.5px';
-    ctx.fillStyle = rgba(palette.text, .72);
-    ctx.fillText('AHANGBAN  /  SINGLE', W / 2, y + 72);
+  function drawAccent(palette, variation, artistY) {
+    const width = variation % 2 ? 76 : 54;
+    const y = artistY - 56;
+    const gradient = ctx.createLinearGradient(W / 2 - width / 2, y, W / 2 + width / 2, y);
+    gradient.addColorStop(0, rgba(palette.accent, .1));
+    gradient.addColorStop(.5, rgba(palette.accent, .75));
+    gradient.addColorStop(1, rgba(palette.glow, .1));
+    ctx.save(); ctx.strokeStyle = gradient; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(W / 2 - width / 2, y); ctx.lineTo(W / 2 + width / 2, y); ctx.stroke(); ctx.restore();
   }
 
   function drawCover() {
-    if (!ctx) return false;
     const artist = cleanText(artistInput.value);
     const song = cleanText(songInput.value);
     const hasNames = artist.length > 0 && song.length > 0;
     emptyState.hidden = hasNames;
-    if (!hasNames) {
-      ready = false;
-      return false;
-    }
+    if (!hasNames) { ready = false; return false; }
 
-    const variation = Math.max(1, Math.min(8, parseInt(variationInput.value, 10) || 1));
+    const variation = Math.max(1, Math.min(6, parseInt(variationInput.value, 10) || 1));
+    const requestedPalette = paletteInput.value || 'auto';
+    const trackSeed = hashString(`${artist}\u001f${song}`);
     const seed = hashString(`${artist}\u001f${song}\u001f${variation}`);
-    const requestedPalette = paletteInput.value;
-    const paletteKey = requestedPalette === 'auto' ? paletteNames[seed % paletteNames.length] : requestedPalette;
+    const paletteKey = requestedPalette === 'auto' ? PALETTE_NAMES[trackSeed % PALETTE_NAMES.length] : requestedPalette;
     const palette = palettes[paletteKey] || palettes.midnight;
+    const layout = compositions[variation] || compositions[1];
 
     ctx.save();
     ctx.clearRect(0, 0, W, H);
     drawBackground(palette, seed);
-    drawGeometry(palette, seed, variation);
-    drawWave(palette, seed, variation);
-    drawCard(palette);
-
-    const title = drawFittedText(song, 790, 548, 3, 92, 54, palette.text);
-    const artistSize = artist.length > 38 ? 33 : artist.length > 25 ? 39 : 47;
-    ctx.save();
-    ctx.direction = 'rtl';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = `700 ${artistSize}px AhangbanYekan, Tahoma, sans-serif`;
-    ctx.fillStyle = palette.accent;
-    ctx.shadowColor = 'rgba(0,0,0,.2)';
-    ctx.shadowBlur = 12;
-    ctx.fillText(artist, W / 2, 706, 790);
+    drawAbstractArtwork(palette, seed, variation);
+    const title = drawFittedText(song, 850, layout.titleY, 3, layout.titleSize, 54, palette.text, 800);
+    let artistY = Math.max(layout.artistY, layout.titleY + title.height / 2 + 58);
+    if (artistY > 895) artistY = 895;
+    drawAccent(palette, variation, artistY);
+    drawFittedText(artist, 810, artistY, 2, layout.artistSize, 29, palette.accent, 700);
     ctx.restore();
 
-    drawSpectrum(palette, seed, variation);
-    drawBrand(palette);
-    ctx.restore();
-    canvas.setAttribute('aria-label', `کاور اختصاصی ${song} از ${artist}، طراحی آهنگ‌بان`);
+    canvas.setAttribute('aria-label', `کاور ${song} از ${artist}`);
     ready = true;
     return { palette: paletteKey, variation, titleLines: title.lines.length };
   }
 
   function scheduleRender() {
+    if (busy) return;
     window.clearTimeout(renderTimer);
     renderTimer = window.setTimeout(() => {
       const result = drawCover();
       if (result) {
-        status.textContent = `پیش‌نمایش آماده است · رنگ‌بندی ${result.palette} · طرح ${result.variation}`;
+        status.textContent = `پیش‌نمایش آماده · ${paletteLabels[result.palette] || 'رنگ‌بندی سفارشی'} · چینش ${String(result.variation).padStart(2, '0')}`;
         status.className = 'live-status';
         resultLink.hidden = true;
       } else {
         status.textContent = 'نام خواننده و نام آهنگ را وارد کنید تا پیش‌نمایش ساخته شود.';
         status.className = 'live-status';
+        resultLink.hidden = true;
       }
-    }, 50);
+    }, 45);
   }
 
   function selectedTarget() {
     return targetInput.options[targetInput.selectedIndex] || null;
   }
 
-  function refreshAttachmentControls(allowAutocheck = false) {
+  function refreshAttachmentControls(autoselect = false) {
     const option = selectedTarget();
     const targetId = parseInt(targetInput.value, 10) || 0;
     const existingThumb = option ? parseInt(option.dataset.thumb || '0', 10) || 0 : 0;
     const hasTarget = targetId > 0;
 
     attachInput.disabled = !hasTarget;
-    replaceRow.hidden = !(hasTarget && existingThumb > 0);
-    replaceInput.disabled = replaceRow.hidden;
-    if (replaceRow.hidden) replaceInput.checked = false;
-
-    if (allowAutocheck) {
-      attachInput.checked = hasTarget && existingThumb === 0;
-      if (existingThumb > 0) attachInput.checked = false;
-    }
     if (!hasTarget) attachInput.checked = false;
+    if (autoselect) attachInput.checked = hasTarget && existingThumb === 0;
 
-    const targetHelp = document.getElementById('target-help');
-    if (targetHelp) {
-      if (!hasTarget) {
-        targetHelp.textContent = 'با انتخاب یک پست، نام خواننده و آهنگ از متای همان پست پیش‌پر می‌شود. پست‌های دارای کاور با انتخاب صریح قابل جایگزینی‌اند و تصویر قبلی حذف نمی‌شود.';
-      } else if (existingThumb > 0) {
-        targetHelp.textContent = `پست #${targetId} کاور فعلی دارد؛ جایگزینی فقط با دو تأیید صریح انجام می‌شود و تصویر قبلی در رسانه‌ها حفظ می‌ماند.`;
-      } else {
-        targetHelp.textContent = `پست #${targetId} کاور ندارد؛ می‌توانید PNG را با تأیید همین فرم به‌عنوان تصویر شاخص ثبت کنید.`;
-      }
+    if (targetState) {
+      targetState.textContent = !hasTarget ? 'بدون پست مقصد' : (existingThumb > 0 ? 'پست کاور دارد' : 'پست بدون کاور');
+      targetState.className = `target-state${existingThumb > 0 ? ' has-cover' : ''}`;
     }
+    if (targetHelp) {
+      targetHelp.textContent = !hasTarget
+        ? 'برای ثبت تصویر شاخص، ابتدا یک پست انتخاب کنید؛ ذخیره و دریافت PNG بدون انتخاب پست هم امکان‌پذیر است.'
+        : existingThumb > 0
+          ? 'این پست کاور دارد؛ جایگزینی نیازمند تأیید جداگانه است و تصویر قبلی حذف نمی‌شود.'
+          : 'پست انتخاب‌شده کاور ندارد؛ با فعال‌کردن گزینه، خروجی به‌عنوان تصویر شاخص ثبت می‌شود.';
+    }
+  }
+
+  function filterPosts() {
+    const query = normalizeSearch(postSearch ? postSearch.value : '');
+    let visible = 0;
+    Array.from(targetInput.options).forEach((option, index) => {
+      if (index === 0) { option.hidden = false; return; }
+      const haystack = normalizeSearch(`${option.textContent} ${option.dataset.search || ''}`);
+      const match = query === '' || haystack.includes(query);
+      option.hidden = !match && !option.selected;
+      if (match) visible++;
+    });
+    if (noPostResults) noPostResults.hidden = visible > 0 || query === '';
+  }
+
+  function setBusy(isBusy) {
+    busy = isBusy;
+    busyControls.forEach(control => { control.disabled = isBusy; });
+    if (!isBusy) refreshAttachmentControls(false);
   }
 
   function safeFilename() {
@@ -428,42 +390,73 @@
 
   function canvasBlob() {
     return new Promise((resolve, reject) => {
-      if (!ready) return reject(new Error('ابتدا خواننده و نام آهنگ را وارد کنید.'));
-      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('ساخت فایل PNG در مرورگر انجام نشد.')), 'image/png');
+      if (!ready) return reject(new Error('ابتدا نام خواننده و آهنگ را کامل کنید.'));
+      canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('ساخت PNG در مرورگر انجام نشد.')), 'image/png');
     });
   }
 
   async function downloadPng() {
+    window.clearTimeout(renderTimer);
+    const result = drawCover();
+    if (!result) {
+      status.textContent = 'برای دریافت PNG، نام خواننده و آهنگ را کامل کنید.';
+      status.className = 'live-status is-error';
+      return;
+    }
+    const filename = safeFilename();
+    setBusy(true);
+    status.textContent = 'در حال آماده‌سازی فایل PNG…';
+    status.className = 'live-status';
+
     try {
       const blob = await canvasBlob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = safeFilename();
+      link.download = filename;
       document.body.appendChild(link);
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1200);
-      status.textContent = 'فایل PNG آماده و دانلود شد.';
+      status.textContent = 'PNG آماده و دانلود شد.';
       status.className = 'live-status is-success';
     } catch (error) {
       status.textContent = error.message || 'دریافت PNG انجام نشد.';
       status.className = 'live-status is-error';
+    } finally {
+      setBusy(false);
+      if (fontLoadedWhileBusy) { fontLoadedWhileBusy = false; drawCover(); }
     }
   }
 
   async function savePng(event) {
     event.preventDefault();
-    if (!ready) {
+    window.clearTimeout(renderTimer);
+    const design = drawCover();
+    if (!design) {
       status.textContent = 'ابتدا نام خواننده و آهنگ را کامل کنید.';
       status.className = 'live-status is-error';
       return;
     }
-    if (replaceInput.checked && !window.confirm('کاور فعلی جایگزین شود؟ تصویر قبلی حذف نمی‌شود و در رسانه‌های وردپرس باقی می‌ماند.')) return;
 
-    saveButton.disabled = true;
-    downloadButton.disabled = true;
-    status.textContent = 'در حال ساخت PNG و ذخیره در کتابخانه‌ی رسانه…';
+    const option = selectedTarget();
+    const existingThumb = option ? parseInt(option.dataset.thumb || '0', 10) || 0 : 0;
+    const attach = attachInput.checked;
+    const artist = cleanText(artistInput.value);
+    const song = cleanText(songInput.value);
+    const palette = paletteInput.value || 'auto';
+    const variation = variationInput.value || '1';
+    const postId = targetInput.value || '0';
+    const filename = safeFilename();
+    let replaceExisting = false;
+
+    if (attach && existingThumb > 0) {
+      replaceExisting = window.confirm('این پست کاور دارد. کاور تازه جایگزین شود؟ نسخهٔ قبلی در کتابخانه می‌ماند و حذف نمی‌شود.');
+      if (!replaceExisting) return;
+    }
+
+    setBusy(true);
+    status.textContent = 'در حال ساخت PNG و ذخیره…';
     status.className = 'live-status';
     resultLink.hidden = true;
 
@@ -472,30 +465,28 @@
       const data = new FormData();
       data.append('bm_cover_action', 'save');
       data.append('_bm_cover_nonce', app.dataset.nonce || '');
-      data.append('artist', cleanText(artistInput.value));
-      data.append('song', cleanText(songInput.value));
-      data.append('palette', paletteInput.value || 'auto');
-      data.append('variation', variationInput.value || '1');
-      data.append('post_id', targetInput.value || '0');
-      data.append('attach', attachInput.checked ? '1' : '0');
-      data.append('replace', replaceInput.checked ? '1' : '0');
-      data.append('cover', blob, safeFilename());
+      data.append('artist', artist);
+      data.append('song', song);
+      data.append('palette', palette);
+      data.append('variation', variation);
+      data.append('post_id', postId);
+      data.append('attach', attach ? '1' : '0');
+      data.append('replace', replaceExisting ? '1' : '0');
+      data.append('cover', blob, filename);
 
       const response = await fetch(app.dataset.endpoint || window.location.href, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json' },
-        body: data
+        method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' }, body: data
       });
       let result;
-      try { result = await response.json(); } catch (_) { throw new Error('پاسخ سرور قابل خواندن نیست؛ ورود پنل یا خطای هاست را بررسی کنید.'); }
-      if (!response.ok || !result.success) throw new Error(result.message || 'ذخیره‌ی کاور انجام نشد.');
+      try { result = await response.json(); }
+      catch (_) { throw new Error('پاسخ سرور خوانده نشد؛ ورود پنل یا خطای هاست را بررسی کنید.'); }
+      if (!response.ok || !result.success) throw new Error(result.message || 'ذخیره انجام نشد.');
 
       status.textContent = result.message || 'کاور ذخیره شد.';
       status.className = 'live-status is-success';
       resultLink.replaceChildren();
       const text = document.createElement('span');
-      text.textContent = `تصویر رسانه #${result.attachment_id} ذخیره شد`;
+      text.textContent = `رسانهٔ #${result.attachment_id} ذخیره شد`;
       resultLink.appendChild(text);
       if (result.attachment_url) {
         const link = document.createElement('a');
@@ -507,38 +498,62 @@
       }
       resultLink.hidden = false;
 
-      if (result.featured && result.post_id) {
-        const option = selectedTarget();
-        if (option) option.dataset.thumb = String(result.attachment_id);
-        refreshAttachmentControls(false);
+      if (result.featured && result.post_id && option) {
+        option.dataset.thumb = String(result.attachment_id);
       }
     } catch (error) {
-      status.textContent = error.message || 'ذخیره‌ی کاور انجام نشد.';
+      status.textContent = error.message || 'ذخیره انجام نشد.';
       status.className = 'live-status is-error';
     } finally {
-      saveButton.disabled = false;
-      downloadButton.disabled = false;
+      setBusy(false);
+      if (fontLoadedWhileBusy) { fontLoadedWhileBusy = false; drawCover(); }
     }
   }
 
   targetInput.addEventListener('change', () => {
     const option = selectedTarget();
-    if (option && targetInput.value !== '0') {
-      if (option.dataset.artist) artistInput.value = option.dataset.artist;
-      if (option.dataset.song) songInput.value = option.dataset.song;
-      if (option.dataset.artist || option.dataset.song) {
-        artistInput.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-    }
+    const selected = (parseInt(targetInput.value, 10) || 0) > 0;
+    artistInput.value = selected && option ? option.dataset.artist || '' : '';
+    songInput.value = selected && option ? option.dataset.song || '' : '';
+    updateTextCounts();
     refreshAttachmentControls(true);
     scheduleRender();
   });
-  [artistInput, songInput, paletteInput, variationInput].forEach(input => {
-    input.addEventListener('input', scheduleRender);
-    input.addEventListener('change', scheduleRender);
+  if (postSearch) {
+    postSearch.addEventListener('input', filterPosts);
+    postSearch.addEventListener('keydown', event => {
+      if (event.key === 'Enter') event.preventDefault();
+    });
+  }
+
+  paletteButtons.forEach(button => {
+    button.addEventListener('click', () => {
+      const value = button.dataset.palette || 'auto';
+      paletteInput.value = value;
+      paletteButtons.forEach(item => {
+        const active = item === button;
+        item.classList.toggle('is-active', active);
+        item.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      scheduleRender();
+    });
   });
-  attachInput.addEventListener('change', () => {
-    if (!attachInput.checked) replaceInput.checked = false;
+  layoutButtons.forEach(button => {
+    button.addEventListener('click', () => {
+      const value = Math.max(1, Math.min(6, parseInt(button.dataset.variation, 10) || 1));
+      variationInput.value = String(value);
+      layoutButtons.forEach(item => {
+        const active = item === button;
+        item.classList.toggle('is-active', active);
+        item.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      scheduleRender();
+    });
+  });
+
+  [artistInput, songInput].forEach(input => {
+    input.addEventListener('input', () => { updateTextCounts(); scheduleRender(); });
+    input.addEventListener('change', () => { updateTextCounts(); scheduleRender(); });
   });
   downloadButton.addEventListener('click', downloadPng);
   form.addEventListener('submit', savePng);
@@ -546,7 +561,11 @@
   const font = new FontFace('AhangbanYekan', `url(${JSON.stringify(app.dataset.font || '')})`, { style: 'normal', weight: '400' });
   font.load().then(loaded => {
     document.fonts.add(loaded);
-    scheduleRender();
+    if (busy) fontLoadedWhileBusy = true;
+    else scheduleRender();
   }).catch(() => scheduleRender());
+  filterPosts();
+  updateTextCounts();
   refreshAttachmentControls(false);
+  scheduleRender();
 })();

@@ -102,7 +102,7 @@ function bmcs_save_cover() {
         $palette = 'auto';
     }
     $variation = isset($_POST['variation']) && is_string($_POST['variation']) ? (int) wp_unslash($_POST['variation']) : 1;
-    $variation = max(1, min(8, $variation));
+    $variation = max(1, min(6, $variation));
     $post_id = isset($_POST['post_id']) && is_string($_POST['post_id']) ? absint(wp_unslash($_POST['post_id'])) : 0;
     $attach = isset($_POST['attach']) && (string) wp_unslash($_POST['attach']) === '1';
     $replace = isset($_POST['replace']) && (string) wp_unslash($_POST['replace']) === '1';
@@ -120,7 +120,7 @@ function bmcs_save_cover() {
         bmcs_json(422, ['success' => false, 'message' => 'برای ثبت تصویر شاخص، ابتدا یک پست را انتخاب کنید.']);
     }
     if ($attach && $previous_thumbnail > 0 && !$replace) {
-        bmcs_json(409, ['success' => false, 'message' => 'این پست از قبل کاور دارد. برای جایگزینی، گزینه‌ی صریح را فعال کنید؛ کاور قبلی حذف نمی‌شود.']);
+        bmcs_json(409, ['success' => false, 'message' => 'این پست اکنون کاور دارد. صفحه را تازه کنید و پیام تأیید جایگزینی را بپذیرید؛ تصویر قبلی حذف نمی‌شود.']);
     }
 
     if (!isset($_FILES['cover']) || !is_array($_FILES['cover'])) {
@@ -168,7 +168,7 @@ function bmcs_save_cover() {
     ]);
     update_post_meta($attachment_id, '_wp_attachment_image_alt', sanitize_text_field('کاور اختصاصی آهنگ ' . $song . ' از ' . $artist . '، طراحی آهنگ‌بان'));
     update_post_meta($attachment_id, '_bm_cover_generated', wp_json_encode([
-        'engine' => 'ahangban-abstract-v1',
+        'engine' => 'ahangban-clean-v2',
         'artist' => $artist,
         'song' => $song,
         'palette' => $palette,
@@ -222,8 +222,8 @@ $site_name = get_bloginfo('name');
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#101321">
 <title>طراح کاور اختصاصی | استودیو آهنگ‌بان</title>
-<link rel="stylesheet" href="<?php echo esc_url($bot_base . '/files/cover-studio.css'); ?>?v=1.0.0">
-<script defer src="<?php echo esc_url($bot_base . '/files/cover-studio.js'); ?>?v=1.0.0"></script>
+<link rel="stylesheet" href="<?php echo esc_url($bot_base . '/files/cover-studio.css'); ?>?v=2.0.0">
+<script defer src="<?php echo esc_url($bot_base . '/files/cover-studio.js'); ?>?v=2.0.0"></script>
 </head>
 <body>
 <main class="cover-app" id="cover-app" data-endpoint="<?php echo esc_url($cover_url); ?>" data-nonce="<?php echo esc_attr($nonce); ?>" data-font="<?php echo esc_url($bot_base . '/files/yekan.woff2'); ?>">
@@ -236,76 +236,109 @@ $site_name = get_bloginfo('name');
     </header>
 
     <section class="intro">
-        <p class="eyebrow">AHANGBAN · ARTWORK LAB</p>
-        <h1>کاور اختصاصی، برای نام واقعی هر آهنگ</h1>
-        <p>از نام خواننده و آهنگ، یک طرح انتزاعیِ اصیل و هم‌هویت با آهنگ‌بان بسازید؛ بدون برداشتن یا دست‌کاری کاور سایت‌های دیگر. عنوان اصلی اثر را نگه دارید.</p>
+        <p class="eyebrow">AHANGBAN · COVER STUDIO</p>
+        <h1>کاوری تمیز، با تمرکز روی خودِ آهنگ</h1>
+        <p>نام خواننده و آهنگ را وارد کنید، رنگ و ترکیب‌بندی را انتخاب کنید و نتیجه را همان‌جا ببینید. خروجی فقط شامل تصویر انتزاعی، عنوان و هنرمند است؛ بدون لوگو، برچسب یا نوشته‌های تزئینی.</p>
     </section>
 
     <section class="studio-grid" aria-label="طراحی و پیش‌نمایش کاور">
         <form class="control-card" id="cover-form" action="<?php echo esc_url($cover_url); ?>" method="post" enctype="multipart/form-data">
-            <div class="card-title"><span class="step-number">01</span><div><h2>مشخصات طرح</h2><p>پیش‌نمایش زنده است؛ تا زمان ذخیره چیزی در سایت تغییر نمی‌کند.</p></div></div>
-
-            <label class="field-label" for="target-post">پست مقصد <small>اختیاری</small></label>
-            <select id="target-post" name="post_id">
-                <option value="0" data-artist="" data-song="" data-thumb="0">فقط طراحی و ذخیره در کتابخانه‌ی رسانه</option>
-                <?php foreach ($posts as $post) :
-                    $post_id = (int) $post->ID;
-                    $artist = (string) get_post_meta($post_id, 'artist', true);
-                    $song = (string) get_post_meta($post_id, 'song', true);
-                    $thumb = (int) get_post_thumbnail_id($post_id);
-                    $status_label = $post->post_status === 'publish' ? 'منتشرشده' : 'پیش‌نویس/زمان‌بندی';
-                    ?>
-                    <option value="<?php echo $post_id; ?>" data-artist="<?php echo esc_attr($artist); ?>" data-song="<?php echo esc_attr($song); ?>" data-thumb="<?php echo $thumb; ?>">
-                        #<?php echo $post_id; ?> · <?php echo esc_html(wp_trim_words(get_the_title($post_id), 9, '…')); ?> · <?php echo $thumb ? 'کاور دارد' : 'بدون کاور'; ?> · <?php echo esc_html($status_label); ?>
-                    </option>
-                <?php endforeach; ?>
-            </select>
-            <p class="field-help" id="target-help">با انتخاب یک پست، نام خواننده و آهنگ از متای همان پست پیش‌پر می‌شود. پست‌های دارای کاور با انتخاب صریح قابل جایگزینی‌اند و تصویر قبلی حذف نمی‌شود.</p>
-
-            <div class="two-fields">
-                <div><label class="field-label" for="artist">خواننده / هنرمند</label><input id="artist" name="artist" type="text" maxlength="120" autocomplete="off" dir="auto" placeholder="مثلاً محسن یگانه" required></div>
-                <div><label class="field-label" for="song">نام اصلی آهنگ</label><input id="song" name="song" type="text" maxlength="120" autocomplete="off" dir="auto" placeholder="مثلاً بهت قول میدم" required></div>
+            <div class="card-title">
+                <span class="step-number">01</span>
+                <div><h2>ساخت کاور</h2><p>هر تغییر را بی‌درنگ در پیش‌نمایش ببینید.</p></div>
             </div>
 
-            <div class="two-fields">
-                <div><label class="field-label" for="palette">رنگ‌بندی</label>
-                    <select id="palette" name="palette">
-                        <option value="auto">انتخاب خودکار بر پایه‌ی نام آهنگ</option>
-                        <option value="midnight">شبِ نئونی</option>
-                        <option value="sunset">غروبِ گرم</option>
-                        <option value="mint">زمردی</option>
-                        <option value="rose">رزِ سینمایی</option>
-                        <option value="mono">تک‌رنگِ نقره‌ای</option>
-                    </select>
+            <section class="field-section post-section" aria-labelledby="post-section-title">
+                <div class="field-heading">
+                    <label class="field-label" id="post-section-title" for="post-search">جست‌وجو در پست‌ها <small>اختیاری</small></label>
+                    <span class="target-state" id="target-state" aria-live="polite">بدون پست مقصد</span>
                 </div>
-                <div><label class="field-label" for="variation">ترکیب‌بندی</label>
-                    <select id="variation" name="variation">
-                        <?php for ($variation = 1; $variation <= 8; $variation++) : ?>
-                            <option value="<?php echo $variation; ?>">طرح <?php echo $variation; ?></option>
-                        <?php endfor; ?>
-                    </select>
+                <div class="search-wrap">
+                    <span aria-hidden="true">⌕</span>
+                    <input id="post-search" name="post_search" type="search" autocomplete="off" placeholder="نام آهنگ، خواننده یا شمارهٔ پست" aria-controls="target-post">
                 </div>
-            </div>
+                <label class="field-label select-label" for="target-post">پست مقصد</label>
+                <select id="target-post" name="post_id" aria-describedby="target-help no-post-results">
+                    <option value="0" data-artist="" data-song="" data-thumb="0" data-search="">فقط در کتابخانهٔ رسانه ذخیره شود</option>
+                    <?php foreach ($posts as $post) :
+                        $post_id = (int) $post->ID;
+                        $artist = (string) get_post_meta($post_id, 'artist', true);
+                        $song = (string) get_post_meta($post_id, 'song', true);
+                        $thumb = (int) get_post_thumbnail_id($post_id);
+                        $title = (string) get_the_title($post_id);
+                        $search_text = trim($artist . ' ' . $song . ' ' . $title . ' ' . $post_id);
+                        $status_label = $post->post_status === 'publish' ? 'منتشرشده' : 'پیش‌نویس/زمان‌بندی';
+                        ?>
+                        <option value="<?php echo $post_id; ?>" data-artist="<?php echo esc_attr($artist); ?>" data-song="<?php echo esc_attr($song); ?>" data-thumb="<?php echo $thumb; ?>" data-search="<?php echo esc_attr($search_text); ?>">
+                            #<?php echo $post_id; ?> · <?php echo esc_html(wp_trim_words($title, 9, '…')); ?> · <?php echo $thumb ? 'کاور دارد' : 'بدون کاور'; ?> · <?php echo esc_html($status_label); ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+                <p class="field-help" id="no-post-results" hidden>پستی با این جست‌وجو پیدا نشد؛ عبارت را کوتاه‌تر یا متفاوت بنویسید.</p>
+                <p class="field-help" id="target-help">با انتخاب پست، نام خواننده و آهنگ از اطلاعات همان پست پیش‌پر می‌شود. تصویر قبلی هنگام جایگزینی حذف نمی‌شود.</p>
+            </section>
 
-            <div class="attach-box">
-                <label class="check-row"><input id="attach-cover" type="checkbox" name="attach" value="1"><span><strong>ثبت به‌عنوان تصویر شاخص پست انتخاب‌شده</strong><small>اگر پست کاور ندارد، این گزینه پیش‌فرض روشن می‌شود.</small></span></label>
-                <label class="check-row check-row--danger" id="replace-row" hidden><input id="replace-cover" type="checkbox" name="replace" value="1"><span><strong>جایگزینی تصویر شاخص فعلی</strong><small>نسخه‌ی قبلی در رسانه‌ها می‌ماند و حذف نمی‌شود.</small></span></label>
-            </div>
+            <section class="field-section" aria-label="نام‌های روی کاور">
+                <div class="two-fields">
+                    <div class="text-field">
+                        <div class="field-heading"><label class="field-label" for="artist">خواننده / هنرمند</label><span class="char-count" id="artist-count">0/120</span></div>
+                        <input id="artist" name="artist" type="text" maxlength="120" autocomplete="off" dir="auto" placeholder="مثلاً محسن یگانه" aria-describedby="artist-count" required>
+                    </div>
+                    <div class="text-field">
+                        <div class="field-heading"><label class="field-label" for="song">نام اصلی آهنگ</label><span class="char-count" id="song-count">0/120</span></div>
+                        <input id="song" name="song" type="text" maxlength="120" autocomplete="off" dir="auto" placeholder="مثلاً بهت قول میدم" aria-describedby="song-count" required>
+                    </div>
+                </div>
+            </section>
+
+            <section class="field-section" aria-label="رنگ‌بندی">
+                <div class="field-heading"><span class="field-label">رنگ‌بندی</span><span class="section-note">خودکار یا انتخاب دستی</span></div>
+                <div class="palette-options" role="group" aria-label="انتخاب رنگ‌بندی">
+                    <button class="palette-option is-active" type="button" data-palette="auto" aria-pressed="true"><span class="palette-swatch" aria-hidden="true"></span><span>هوشمند</span></button>
+                    <button class="palette-option" type="button" data-palette="midnight" aria-pressed="false"><span class="palette-swatch" aria-hidden="true"></span><span>نیمه‌شب</span></button>
+                    <button class="palette-option" type="button" data-palette="sunset" aria-pressed="false"><span class="palette-swatch" aria-hidden="true"></span><span>غروب</span></button>
+                    <button class="palette-option" type="button" data-palette="mint" aria-pressed="false"><span class="palette-swatch" aria-hidden="true"></span><span>زمردی</span></button>
+                    <button class="palette-option" type="button" data-palette="rose" aria-pressed="false"><span class="palette-swatch" aria-hidden="true"></span><span>رز</span></button>
+                    <button class="palette-option" type="button" data-palette="mono" aria-pressed="false"><span class="palette-swatch" aria-hidden="true"></span><span>نقره‌ای</span></button>
+                </div>
+                <input id="palette" name="palette" type="hidden" value="auto">
+            </section>
+
+            <section class="field-section" aria-label="ترکیب‌بندی">
+                <div class="field-heading"><span class="field-label">ترکیب‌بندی</span><span class="section-note">۶ چیدمان متفاوت</span></div>
+                <div class="layout-options" role="group" aria-label="انتخاب ترکیب‌بندی">
+                    <button class="layout-option is-active" type="button" data-variation="1" aria-pressed="true"><span class="layout-number">01</span><span><strong>هاله</strong><small>تمرکز مرکزی</small></span></button>
+                    <button class="layout-option" type="button" data-variation="2" aria-pressed="false"><span class="layout-number">02</span><span><strong>قطری</strong><small>حرکت نرم</small></span></button>
+                    <button class="layout-option" type="button" data-variation="3" aria-pressed="false"><span class="layout-number">03</span><span><strong>مدار</strong><small>فرم دایره‌ای</small></span></button>
+                    <button class="layout-option" type="button" data-variation="4" aria-pressed="false"><span class="layout-number">04</span><span><strong>خطوط</strong><small>مینیمال</small></span></button>
+                    <button class="layout-option" type="button" data-variation="5" aria-pressed="false"><span class="layout-number">05</span><span><strong>موج</strong><small>سیال</small></span></button>
+                    <button class="layout-option" type="button" data-variation="6" aria-pressed="false"><span class="layout-number">06</span><span><strong>آزاد</strong><small>انتزاعی</small></span></button>
+                </div>
+                <input id="variation" name="variation" type="hidden" value="1">
+            </section>
+
+            <section class="attach-box" aria-label="ذخیره و اتصال به پست">
+                <div class="attach-heading"><strong>ثبت در پست</strong><span class="optional-tag">اختیاری</span></div>
+                <label class="check-row"><input id="attach-cover" type="checkbox" name="attach" value="1"><span><strong>استفاده به‌عنوان تصویر شاخص</strong><small>با انتخاب پست بدون کاور، این گزینه خودکار فعال می‌شود. جایگزینی کاور موجود نیازمند تأیید است.</small></span></label>
+            </section>
 
             <div class="action-row">
-                <button class="button button-primary" id="save-cover" type="submit"><span aria-hidden="true">✓</span> ذخیره‌ی کاور</button>
+                <button class="button button-primary" id="save-cover" type="submit"><span aria-hidden="true">✓</span> ذخیره در رسانه‌ها</button>
                 <button class="button button-secondary" id="download-cover" type="button">دریافت PNG</button>
             </div>
             <p class="live-status" id="cover-status" role="status" aria-live="polite">نام‌ها را وارد کنید تا طرح ساخته شود.</p>
             <input type="hidden" name="bm_cover_action" value="save">
             <?php wp_nonce_field('bm_cover_studio_save', '_bm_cover_nonce', false); ?>
-            <p class="privacy-note">فایل خروجی PNG با اندازه‌ی ۱۰۸۰×۱۰۸۰ ساخته می‌شود. این ابزار متن ترانه یا کاور منبع را کپی نمی‌کند.</p>
+            <p class="privacy-note">خروجی PNG با اندازهٔ ۱۰۸۰×۱۰۸۰ است. روی طرح فقط نام آهنگ و هنرمند دیده می‌شود؛ فایل قبلی هنگام جایگزینی در رسانه‌ها محفوظ می‌ماند.</p>
         </form>
 
         <section class="preview-card" aria-labelledby="preview-title">
-            <div class="card-title"><span class="step-number step-number--accent">02</span><div><h2 id="preview-title">پیش‌نمایش کاور</h2><p>ترکیب متن فارسی در مرورگر انجام می‌شود تا حروف درست به‌هم‌پیوسته نمایش داده شوند.</p></div></div>
-            <div class="canvas-frame"><canvas id="cover-canvas" width="1080" height="1080" role="img" aria-label="پیش‌نمایش کاور اختصاصی آهنگ‌بان"></canvas><div class="canvas-empty" id="canvas-empty"><span>♫</span><strong>طرح شما این‌جا دیده می‌شود</strong><small>خواننده و نام آهنگ را وارد کنید.</small></div></div>
-            <div class="preview-foot"><span><i></i> فایل نهایی ۱۰۸۰×۱۰۸۰ PNG</span><span>طرح انتزاعی · هویت آهنگ‌بان</span></div>
+            <div class="preview-heading">
+                <div class="card-title"><span class="step-number step-number--accent">02</span><div><h2 id="preview-title">پیش‌نمایش زنده</h2><p>ترکیب‌بندی و تایپ فارسی را قبل از ذخیره بررسی کنید.</p></div></div>
+                <span class="preview-live"><i></i> LIVE</span>
+            </div>
+            <div class="canvas-frame"><canvas id="cover-canvas" width="1080" height="1080" role="img" aria-label="پیش‌نمایش کاور آهنگ"></canvas><div class="canvas-empty" id="canvas-empty"><span aria-hidden="true">♫</span><strong>پیش‌نمایش این‌جا ساخته می‌شود</strong><small>نام خواننده و آهنگ را وارد کنید.</small></div></div>
+            <div class="preview-foot"><span><i></i> PNG · ۱۰۸۰ × ۱۰۸۰</span><span>بدون لوگو یا نوشتهٔ اضافی</span></div>
             <div class="result-link" id="result-link" hidden></div>
         </section>
     </section>
