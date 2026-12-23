@@ -24,15 +24,21 @@ $dir_wp = date('Y/m');
 
 $arrContextOptions = array(
     "ssl" => array(
-        "verify_peer"      => false,
-        "verify_peer_name" => false,
+        "verify_peer"      => true,
+        "verify_peer_name" => true,
     ),
 );
 
 if (!function_exists('Download')) {
     function Download($url, $saveto, $arrContextOptions) {
-        $content = file_get_contents($url, false, stream_context_create($arrContextOptions));
-        file_put_contents($saveto, $content);
+        if (!function_exists('bm_source_http_get')) {
+            return false;
+        }
+        $response = bm_source_http_get((string) $url, 60, ['memo' => false, 'allow_external' => true, 'max_bytes' => 16777216]);
+        if (!empty($response['error']) || (int) $response['code'] < 200 || (int) $response['code'] >= 300 || $response['body'] === '') {
+            return false;
+        }
+        return @file_put_contents($saveto, $response['body']) !== false;
     }
 }
 
@@ -188,7 +194,7 @@ function bm_download_dir($content_type, $artist_en) {
 /**
  * آیدی دسته‌های پست بر اساس مسیر ارسال
  *   $source = 'auto'   → [$cat_music]
- *   $source = 'manual' → [$cat_music, $cat_featured]
+ *   $source = 'manual' → [$cat_music] + دسته‌ی منتخب فقط اگر $cat_featured > 0 باشد
  * خروجی آرایه‌ای از آیدی‌های عددی (دسته‌ی اول = دسته‌ی اصلی)؛ مقادیر 0 یا تکراری حذف می‌شوند
  */
 function bm_post_categories($source, $cat_music, $cat_featured) {
@@ -361,11 +367,24 @@ function bm_acf_sync_post_fields($post_id, $overrides = []) {
  * درخواست POST JSON با cURL
  */
 function bm_curl_post_json($url, array $payload, $timeout = 30) {
+    $endpoint = @parse_url((string) $url);
+    if (!is_array($endpoint) || strtolower((string) ($endpoint['scheme'] ?? '')) !== 'https'
+        || empty($endpoint['host']) || !empty($endpoint['user']) || !empty($endpoint['pass'])) {
+        return ['success' => false, 'response' => '', 'error' => 'HTTPS endpoint required.', 'errno' => 0, 'code' => 0];
+    }
+    if (!function_exists('curl_init') || !function_exists('bm_source_url_details')) {
+        return ['success' => false, 'response' => '', 'error' => 'Secure cURL transport is unavailable.', 'errno' => 0, 'code' => 0];
+    }
+    $details = bm_source_url_details((string) $url, true);
+    $pin_options = empty($details) ? false : bm_source_curl_pin_options($details);
+    if ($pin_options === false) {
+        return ['success' => false, 'response' => '', 'error' => 'Endpoint is not a public HTTPS destination with pinnable DNS.', 'errno' => 0, 'code' => 0];
+    }
     $ch = curl_init($url);
 
     $json = wp_json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
-    curl_setopt_array($ch, [
+    $options = [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_POST           => true,
         CURLOPT_POSTFIELDS     => $json,
@@ -375,12 +394,22 @@ function bm_curl_post_json($url, array $payload, $timeout = 30) {
             'Content-Length: ' . strlen($json),
         ],
         CURLOPT_USERAGENT      => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36',
-        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
         CURLOPT_CONNECTTIMEOUT => 15,
         CURLOPT_TIMEOUT        => $timeout,
-        CURLOPT_SSL_VERIFYPEER => false,
-        CURLOPT_SSL_VERIFYHOST => false,
-    ]);
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+    ];
+    foreach ($pin_options as $option => $value) {
+        $options[$option] = $value;
+    }
+    if (!curl_setopt_array($ch, $options)) {
+        if (PHP_VERSION_ID < 80000) {
+            curl_close($ch);
+        }
+        return ['success' => false, 'response' => '', 'error' => 'Secure cURL options could not be applied.', 'errno' => 0, 'code' => 0];
+    }
 
     $response = curl_exec($ch);
     $error    = curl_error($ch);
@@ -409,6 +438,9 @@ function bm_curl_post_json($url, array $payload, $timeout = 30) {
  * خروجی: ['ok' => bool, 'result' => array|null, 'from' => 'page'|'api'|'', 'kind' => music|album|video|playlist|'', 'error' => '', 'notes' => []]
  */
 function bm_fetch_source($url, $api_url = '') {
+    if (!function_exists('bm_source_url_is_allowed') || !bm_source_url_is_allowed($url)) {
+        return ['ok' => false, 'result' => null, 'from' => '', 'kind' => '', 'error' => 'آدرس مبدأ باید HTTPS و از دامنه‌های تعریف‌شده در config.php باشد.', 'notes' => []];
+    }
     $mode = isset($GLOBALS['bot_source_parser']) ? strtolower(trim((string) $GLOBALS['bot_source_parser'])) : 'auto';
     if (!in_array($mode, ['auto', 'page', 'api'], true)) {
         $mode = 'auto';
@@ -467,7 +499,7 @@ function bm_fetch_source($url, $api_url = '') {
         }
         if ($out['ok'] && is_array($out['result'])) {
             // نام‌ها و متن ترانه‌ای که در API خالی است از صفحه پر می‌شود
-            foreach (['song', 'artist', 'song_en', 'artist_en', 'image', 'matnmusic', 'mood', 'style', 'songwriter', 'composer', 'regulator', 'mix'] as $key) {
+            foreach (['song', 'artist', 'song_en', 'artist_en', 'image', 'matnmusic', 'mood', 'style', 'genre_slug', 'songwriter', 'composer', 'regulator', 'mix'] as $key) {
                 if (trim((string) ($data[$key] ?? '')) === '' && !empty($out['result'][$key])) {
                     $data[$key] = $out['result'][$key];
                 }
@@ -548,6 +580,20 @@ function bm_response_blocked_by_server($code, $body) {
  * خروجی: success, error, code, body, transport (قالبی که جواب از آن آمده), attempts (گزارش کوتاه تلاش‌ها)
  */
 function bm_curl_post_form($url, array $payload, $timeout = 120, $userpwd = '', $transport = '') {
+    $endpoint = @parse_url((string) $url);
+    if (empty($url) || !is_array($endpoint) || strtolower((string) ($endpoint['scheme'] ?? '')) !== 'https'
+        || empty($endpoint['host']) || !empty($endpoint['user']) || !empty($endpoint['pass'])) {
+        return ['success' => false, 'error' => 'Download endpoint must be a valid HTTPS URL.', 'code' => 0, 'body' => '', 'transport' => '', 'attempts' => ''];
+    }
+    if (!function_exists('curl_init') || !function_exists('bm_source_url_details')) {
+        return ['success' => false, 'error' => 'Secure cURL transport is unavailable.', 'code' => 0, 'body' => '', 'transport' => '', 'attempts' => ''];
+    }
+    $details = bm_source_url_details((string) $url, true);
+    $pin_options = empty($details) ? false : bm_source_curl_pin_options($details);
+    if ($pin_options === false) {
+        return ['success' => false, 'error' => 'Download endpoint is not a public HTTPS destination with pinnable DNS.', 'code' => 0, 'body' => '', 'transport' => '', 'attempts' => ''];
+    }
+
     if (empty($url)) {
         return [
             'success'   => false,
@@ -601,10 +647,12 @@ function bm_curl_post_form($url, array $payload, $timeout = 120, $userpwd = '', 
             CURLOPT_POST           => true,
             CURLOPT_POSTFIELDS     => $fields,
             CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
             CURLOPT_CONNECTTIMEOUT => 20,
             CURLOPT_TIMEOUT        => $timeout,
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_SSL_VERIFYHOST => false,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
             CURLOPT_USERAGENT      => bm_http_user_agent(),
             CURLOPT_HTTPHEADER     => $headers,
         ];
@@ -613,8 +661,16 @@ function bm_curl_post_form($url, array $payload, $timeout = 120, $userpwd = '', 
             $options[CURLOPT_HTTPAUTH] = CURLAUTH_BASIC;
             $options[CURLOPT_USERPWD]  = $userpwd;
         }
+        foreach ($pin_options as $option => $value) {
+            $options[$option] = $value;
+        }
 
-        curl_setopt_array($ch, $options);
+        if (!curl_setopt_array($ch, $options)) {
+            if (PHP_VERSION_ID < 80000) {
+                curl_close($ch);
+            }
+            return ['success' => false, 'error' => 'Secure cURL options could not be applied; credentials were not sent.', 'code' => 0, 'body' => '', 'transport' => $mode, 'attempts' => implode(' ← ', $attempts)];
+        }
 
         $body  = curl_exec($ch);
         $error = curl_error($ch);
@@ -1185,8 +1241,8 @@ function bm_upload_featured_image_from_url($image_url, $post_id, $img_name = '',
     if (empty($arrContextOptions)) {
         $arrContextOptions = [
             'ssl' => [
-                'verify_peer'      => false,
-                'verify_peer_name' => false,
+                'verify_peer'      => true,
+                'verify_peer_name' => true,
             ],
         ];
     }
@@ -1201,9 +1257,7 @@ function bm_upload_featured_image_from_url($image_url, $post_id, $img_name = '',
         ];
     }
 
-    Download($image_url, $tmp, $arrContextOptions);
-
-    if (!file_exists($tmp) || filesize($tmp) === 0) {
+    if (!Download($image_url, $tmp, $arrContextOptions) || !file_exists($tmp) || filesize($tmp) === 0) {
         @unlink($tmp);
         return [
             'success' => false,
@@ -1491,20 +1545,13 @@ function bm_post_id_by_song_title($artist, $song) {
 
 /** شناسه‌ی پستی که از همین لینک مبدأ ساخته شده (متای _bm_source_url) یا 0 */
 function bm_post_id_by_source_url($url) {
-    global $wpdb;
     $url = trim((string) $url);
-    if ($url === '') {
+    if ($url === '' || !function_exists('bm_source_post_ids_by_urls')) {
         return 0;
     }
-    return (int) $wpdb->get_var($wpdb->prepare(
-        "SELECT p.ID FROM {$wpdb->posts} p
-         INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID
-         WHERE m.meta_key = '_bm_source_url' AND m.meta_value = %s
-         AND p.post_type = 'post'
-         AND p.post_status IN ('publish', 'draft', 'pending', 'future')
-         ORDER BY p.ID ASC LIMIT 1",
-        $url
-    ));
+    $identity = bm_source_identity($url);
+    $found = bm_source_post_ids_by_urls([$url]);
+    return $identity !== '' && isset($found[$identity]) ? (int) $found[$identity] : 0;
 }
 
 /**
@@ -1723,13 +1770,15 @@ function bm_build_post_content($args = []) {
     $song        = $args['song'] ?? '';
     $artist_en   = $args['artist_en'] ?? '';
     $song_en     = $args['song_en'] ?? '';
-    $music_url   = $args['music_url'] ?? '';
-    $singer_link = $args['singer_link'] ?? '';
+    $music_url      = $args['music_url'] ?? '';
+    $music_label    = isset($args['music_label']) && (string) $args['music_label'] !== '' ? (string) $args['music_label'] : 'دانلود آهنگ جدید';
+    $music_label_en = isset($args['music_label_en']) && (string) $args['music_label_en'] !== '' ? (string) $args['music_label_en'] : 'Download New Music';
+    $singer_link    = $args['singer_link'] ?? '';
     // چند هنرمند: [['name' => نام, 'link' => لینک آرشیو], ...] (خروجی bm_get_artist_terms)
     $artists     = (isset($args['artists']) && is_array($args['artists'])) ? $args['artists'] : [];
 
-    // لینک آهنگ جدید (بدون دامنه: /music/ — بخش «لینک‌های داخلی بدون دامنه»)
-    $music_html = '<strong>دانلود آهنگ جدید</strong>';
+    // لینک دسته‌ی نوع اثر (برای آهنگ عادی /music/، برای مداحی آرشیو دسته‌ی موجود /madahi/)
+    $music_html = '<strong>' . esc_html($music_label) . '</strong>';
     if ($music_url !== '') {
         $music_html = '<a href="' . esc_url(bm_relative_url($music_url)) . '">' . $music_html . '</a>';
     }
@@ -1754,7 +1803,7 @@ function bm_build_post_content($args = []) {
 
     $html  = '<p dir="rtl" lang="fa" style="text-align: center;">' . $music_html . ' ' . $singer_html . ' به نام <strong>' . esc_html($song) . '</strong></p>';
     $html .= "\n\n\n";
-    $html .= '<p dir="ltr" lang="en" style="text-align: center;">Download New Music <strong>' . esc_html($artist_en) . '</strong> – <strong>' . esc_html($song_en) . '</strong></p>';
+    $html .= '<p dir="ltr" lang="en" style="text-align: center;">' . esc_html($music_label_en) . ' <strong>' . esc_html($artist_en) . '</strong> – <strong>' . esc_html($song_en) . '</strong></p>';
     $html .= "\n" . '<!--more-->';
 
     return $html;
@@ -1773,7 +1822,24 @@ if (empty($bm_fetch['ok']) || !is_array($bm_fetch['result'])) {
 
 $result        = $bm_fetch['result'];
 $bm_page_kind  = isset($result['kind']) ? (string) $result['kind'] : (string) $bm_fetch['kind']; // music | album | video | playlist | ''
+$bm_source_subkind = function_exists('bm_source_subkind') ? bm_source_subkind($result) : '';
+$bm_madahi_category_id = 0;
+if ($bm_source_subkind === 'madahi') {
+    $bm_madahi_category_id = function_exists('bm_category_id_by_slug')
+        ? bm_category_id_by_slug('madahi')
+        : 0;
+    if ($bm_madahi_category_id <= 0) {
+        $bm_category_error = 'ژانر مذهبی/religious شناسایی شد، اما دسته‌ی موجود با نامک madahi پیدا نشد. دسته‌ای ساخته نشد؛ نامک دسته را بررسی کنید.';
+        if (isset($GLOBALS['bm_auto_job']) && is_array($GLOBALS['bm_auto_job'])) {
+            $GLOBALS['bm_auto_job']['error'] = $bm_category_error;
+        }
+        exit('خطا: ' . $bm_category_error . bm_result_marker('error', ['reason' => 'category', 'message' => $bm_category_error]));
+    }
+}
 echo '<p>منبع داده: ' . ($bm_fetch['from'] === 'page' ? 'خودِ صفحه‌ی مبدأ' : 'API قدیمی') . '</p>';
+if ($bm_source_subkind === 'madahi') {
+    echo '<p>زیرنوع مبدأ: مداحی / نوحه (ژانر religious)</p>';
+}
 foreach ((array) $bm_fetch['notes'] as $bm_fetch_note) {
     echo '<p>' . esc_html($bm_fetch_note) . '</p>';
 }
@@ -1894,6 +1960,13 @@ if ($bm_artist_tax_early !== '' && count(bm_split_artists($artist)) === 1 && !te
     }
 }
 
+// قفل canonical پیش از بررسی تکراری و تا پایان درخواست نگه داشته می‌شود؛ cron و ارسال دستی/آرشیو دیگر نمی‌توانند
+// هم‌زمان هر دو از نبودن پست نتیجه بگیرند و یک آهنگ را دوباره بسازند.
+if (!bm_source_lock_hold($postUrl, 15)) {
+    $bm_lock_msg = 'ارسال همین لینک در مسیر دیگری هم‌زمان در حال انجام است یا قفل دیتابیس در دسترس نیست؛ برای جلوگیری از پست تکراری چیزی ساخته نشد. چند لحظه بعد دوباره تلاش کنید.';
+    exit('خطا: ' . $bm_lock_msg . bm_result_marker('error', ['reason' => 'busy', 'message' => $bm_lock_msg]));
+}
+
 $source_exists = bm_post_id_by_source_url($postUrl);
 if ($source_exists) {
     if (isset($GLOBALS['bm_auto_job']) && is_array($GLOBALS['bm_auto_job'])) {
@@ -1972,13 +2045,18 @@ $artist_terms = bm_get_artist_terms(
     !isset($bot_split_artists) || !empty($bot_split_artists)
 );
 
+$bm_music_category_url = $bm_source_subkind === 'madahi'
+    ? get_category_link($bm_madahi_category_id)
+    : trailingslashit($urlsite) . 'music/';
 $my_post_content = bm_build_post_content([
-    'artist'      => $artist,
-    'song'        => $song,
-    'artist_en'   => $artist_en,
-    'song_en'     => $song_en,
-    'music_url'   => trailingslashit($urlsite) . 'music/', // در متن پست بدون دامنه ذخیره می‌شود: /music/
-    'artists'     => $artist_terms['artists'],
+    'artist'         => $artist,
+    'song'           => $song,
+    'artist_en'      => $artist_en,
+    'song_en'        => $song_en,
+    'music_url'      => $bm_music_category_url,
+    'music_label'    => $bm_source_subkind === 'madahi' ? 'دانلود نوحه (مداحی) جدید' : 'دانلود آهنگ جدید',
+    'music_label_en' => $bm_source_subkind === 'madahi' ? 'Download New Noheh (Madahi)' : 'Download New Music',
+    'artists'        => $artist_terms['artists'],
 ]);
 
 /* -------------------------------------------------------
@@ -2007,6 +2085,14 @@ $post_data = [
     'comment_status'=> 'open',
     'ping_status'   => 'closed',
 ];
+$post_source_url = isset($postUrl) ? esc_url_raw((string) $postUrl) : '';
+if ($post_source_url !== '') {
+    $post_data['meta_input'] = ['_bm_source_url' => $post_source_url];
+    $post_source_key = bm_source_identity($post_source_url);
+    if ($post_source_key !== '') {
+        $post_data['meta_input']['_bm_source_key'] = $post_source_key;
+    }
+}
 
 $post_id = wp_insert_post($post_data, true);
 
@@ -2015,8 +2101,9 @@ if (is_wp_error($post_id) || !$post_id) {
     exit('خطا در ایجاد پست: ' . esc_html($msg) . bm_result_marker('error', ['reason' => 'insert', 'message' => 'خطا در ایجاد پست: ' . $msg]));
 }
 
-// لینک مبدأ روی پست می‌ماند تا همان آهنگ دوباره ثبت نشود (و آرشیو هنرمندان وضعیت را دقیق نشان دهد)
+// لینک خام برای گزارش/سازگاری می‌ماند؛ کلید canonical تکرارهای www، اسلاگ متفاوت و query را هم می‌گیرد.
 update_post_meta($post_id, '_bm_source_url', esc_url_raw($postUrl));
+update_post_meta($post_id, '_bm_source_key', bm_source_identity($postUrl));
 
 /* -------------------------------------------------------
  |  8) سئو (Rank Math / Yoast) — عنوان متا = عنوان پست («دانلود آهنگ {song} از {artist}»)
@@ -2053,21 +2140,23 @@ foreach ($meta_updates as $key => $value) {
  |  تگ فقط صفحه‌های آرشیو تکراری یا تک‌پستی می‌سازد که برای سئو ضرر دارد.
  * ------------------------------------------------------ */
 
-// دسته‌بندی بر اساس مسیر ارسال ($bot_source را auto.php = 'auto' و manual.php = 'manual' ست می‌کنند)
-//   خودکار (فید)              → فقط $cat_music
-//   دستی (robo.php و آرشیو)   → $cat_music + $cat_featured
-//   اگر منبع مشخص نبود، محافظه‌کارانه فقط $cat_music داده می‌شود تا «آثار منتخب» اشتباهی پر نشود.
+// دسته‌بندی: ژانر religious → فقط دسته‌ی موجود با نامک madahi (اگر پیدا نشود پست ساخته نمی‌شود);
+// در غیر این صورت، auto.php → $cat_music؛ ارسال دستی → $cat_music و دسته‌ی منتخب فقط اگر $cat_featured فعال باشد.
 if (!isset($bot_source)) {
     // فایل ورودی قدیمی است و $bot_source را ست نکرده → از نام اسکریپت ورودی تشخیص بده
     $bot_source = bm_detect_source();
 }
 
-// آیدی دسته‌ها از config.php خوانده می‌شود؛ اگر آن‌جا تعریف نشده بود: 3 = دانلود آهنگ، 249 = آثار منتخب
-$post_categories = bm_post_categories(
-    $bot_source,
-    isset($cat_music) ? $cat_music : 3,
-    isset($cat_featured) ? $cat_featured : 249
-);
+// آیدی دسته‌ها از config.php خوانده می‌شود؛ اگر آن‌جا تعریف نشده بود: 3 = دانلود آهنگ، 0 = دسته‌ی منتخب غیرفعال
+if ($bm_source_subkind === 'madahi') {
+    $post_categories = [$bm_madahi_category_id];
+} else {
+    $post_categories = bm_post_categories(
+        $bot_source,
+        isset($cat_music) ? $cat_music : 3,
+        isset($cat_featured) ? $cat_featured : 0
+    );
+}
 
 if (taxonomy_exists('category') && !empty($post_categories)) {
     wp_set_object_terms($post_id, $post_categories, 'category', false);

@@ -331,7 +331,7 @@ $(function () {
 
 <header class="app-header">
     <div class="header-inner">
-        <a class="brand" href="" aria-label="صفحه اصلی">
+        <a class="brand" href="./" aria-label="صفحه اصلی">
             <span class="brand-mark">♫</span>
             <span>
                 <strong>آرشیو هنرمندان</strong>
@@ -419,28 +419,31 @@ $(function () {
     <?php if ($archive_query !== '' && $archive_stats['total'] > 0): ?>
     <div class="info-card archive-summary">
         <span class="info-dot"></span>
-        <div>
-            <strong><?php echo esc_html($archive_query); ?> — <?php echo (int) $archive_stats['total']; ?> اثر در سایت مبدأ:
-                <?php
-                $parts = [];
-                foreach ($archive_groups as $type_key => $group) {
-                    $parts[] = (int) $group['stats']['total'] . ' ' . $archive_types[$type_key]['label'];
-                }
-                echo esc_html(implode(' · ', $parts));
-                ?></strong>
-            <small>
-                <?php echo (int) $archive_stats['published']; ?> ثبت‌شده با همین لینک،
-                <?php echo (int) $archive_stats['legacy']; ?> ثبت‌شده‌ی قدیمی (فقط با عنوان تطبیق داده شد)،
-                <?php echo (int) $archive_stats['dup_title']; ?> هم‌نام با مورد دیگر،
-                <?php echo (int) $archive_stats['pending']; ?> جدید.
-                آهنگ‌ها با ربات ثبت می‌شوند (نتیجه از پاسخ واقعی ربات)؛ موزیک ویدیو («<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'video')); ?>» — کیفیت‌های 1080/720/480)،
-                آلبوم («<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'album')); ?>» — همه‌ی قطعه‌ها + ZIP)، پادکست («<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'podcast')); ?>»)
-                و ریمیکس («<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'remix')); ?>» — دسته‌ی ریمیکس) با موتور پست‌ساز؛ هر ارسال ویدیو/آلبوم/پادکست ممکن است چند دقیقه طول بکشد.
-                پادکست و ریمیکسی که قبلاً با ربات به شکل «دانلود آهنگ …» ثبت شده باشد هم «ثبت شده» دیده می‌شود.
-                <?php foreach ($archive_groups as $type_key => $group) : if ($group['error'] !== '') : ?>
-                <span class="summary-warn">⚠ <?php echo esc_html($group['error']); ?></span>
+        <div class="summary-body">
+            <strong><?php echo esc_html($archive_query); ?> — <?php echo (int) $archive_stats['total']; ?> اثر در سایت مبدأ</strong>
+            <div class="summary-kinds">
+                <?php foreach ($archive_groups as $type_key => $group) : if ($group['stats']['total'] > 0) : ?>
+                <span class="summary-kind k-<?php echo esc_attr($type_key); ?>"><i><?php echo $archive_types[$type_key]['icon']; ?></i> <?php echo (int) $group['stats']['total']; ?> <?php echo esc_html($archive_types[$type_key]['label']); ?></span>
                 <?php endif; endforeach; ?>
+            </div>
+            <small class="summary-line">
+                <span><b><?php echo (int) $archive_stats['published']; ?></b> ثبت‌شده با همین لینک</span>
+                <span><b><?php echo (int) $archive_stats['legacy']; ?></b> ثبت‌شده‌ی قدیمی (تطبیق عنوان)</span>
+                <span><b><?php echo (int) $archive_stats['dup_title']; ?></b> هم‌نام</span>
+                <span><b><?php echo (int) $archive_stats['pending']; ?></b> جدید</span>
             </small>
+            <?php foreach ($archive_groups as $type_key => $group) : if ($group['error'] !== '') : ?>
+            <span class="summary-warn">⚠ <?php echo esc_html($group['error']); ?></span>
+            <?php endif; endforeach; ?>
+            <details class="summary-details">
+                <summary>هر نوع چطور ثبت می‌شود؟</summary>
+                <p>
+                    آهنگ‌ها با ربات ثبت می‌شوند (نتیجه از پاسخ واقعی ربات). موزیک ویدیو («<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'video')); ?>» — کیفیت‌های 1080/720/480)،
+                    آلبوم («<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'album')); ?>» — همه‌ی قطعه‌ها + ZIP)، پادکست («<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'podcast')); ?>»)
+                    و ریمیکس («<?php echo esc_html(bm_archive_title('{artist}', '{song}', 'remix')); ?>» — دسته‌ی ریمیکس) با موتور پست‌ساز ساخته می‌شوند؛ هر ارسال ویدیو/آلبوم/پادکست ممکن است چند دقیقه طول بکشد.
+                    پادکست و ریمیکسی که قبلاً با ربات به شکل «دانلود آهنگ …» ثبت شده باشد هم «ثبت شده» دیده می‌شود. در هر نوع، ردیف‌ها از قدیمی‌ترین به جدیدترین مرتب‌اند و «ارسال همه» به همین ترتیب می‌فرستد.
+                </p>
+            </details>
         </div>
     </div>
     <?php endif; ?>
@@ -467,7 +470,8 @@ $(function () {
             <div class="list-head-title">
                 <div>
                     <span class="panel-kicker">ARCHIVE</span>
-                    <h2>لیست آثار — <span class="list-view-label">همه‌ی آثار به تفکیک نوع</span> <small style="font-size:.6em;font-weight:normal;opacity:.75">(در هر نوع: قدیمی‌ترین → جدیدترین؛ «ارسال همه» به همین ترتیب)</small></h2>
+                    <h2>لیست آثار — <span class="list-view-label">همه‌ی آثار به تفکیک نوع</span></h2>
+                    <small class="list-order-note">در هر نوع از قدیمی‌ترین به جدیدترین؛ «ارسال همه» هم به همین ترتیب می‌فرستد</small>
                 </div>
                 <span class="count-badge"><b class="remaining-count">0</b> آماده‌ی ارسال</span>
             </div>
@@ -554,7 +558,7 @@ $(function () {
 </main>
 
 <footer class="app-footer">
-    <div>ساخته شده با <i class="icon-heart"></i> توسط <a href="https://wintheme.ir/" target="_blank" rel="noopener">وین‌تم</a></div>
+    <div>ساخته شده با <i class="icon-heart"></i> توسط اتحاد وردپرس <a href="https://etehadwp.com/" target="_blank" rel="noopener" dir="ltr">https://etehadwp.com/</a></div>
     <span>Music Archive Manager</span>
 </footer>
 

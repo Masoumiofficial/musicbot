@@ -13,18 +13,20 @@
  *     بدون پوشه‌ی postsaz هم خودبه‌خود خاموش است. اولویت با تک‌آهنگ‌های جدید است؛ ویدیو/آلبوم وقتی نوبت می‌گیرد که تک‌آهنگ
  *     جدیدی در فهرست نباشد. بار اولی که فهرست ویدیو/آلبوم خوانده می‌شود فقط $bot_auto_media_first آیتم اول آن (پیش‌فرض ۳) ثبت
  *     می‌شود و بقیه‌ی آیتم‌های آن لحظه «قدیمی» (skipped) حساب می‌شوند — از آن به بعد فقط آیتم‌های تازه‌ی فهرست ثبت می‌شوند.
+ *   - آهنگ‌های ژانر religious: از genre_slug صفحه تشخیص داده می‌شوند و با نوع Madahi پست‌ساز ثبت می‌شوند؛ اگر پست‌ساز نصب نباشد،
+ *     script.php همچنان پست تک‌آهنگ را در دسته‌ی موجود با نامک madahi می‌گذارد.
  *   آزمایش: bot/source-test.php?feed=1 (هر سه فهرست را نشان می‌دهد)
  *
  * دسترسی (دو حالت):
- *   الف) رمز ربات روی خود سرور تعریف شده باشد — یک خط در wp-config.php بالای «That's all, stop editing»:
- *            define('BM_AUTH_PASS', 'رمز ربات');
- *        در این حالت کران می‌تواند این فایل را بدون یوزر/رمز صدا بزند:
- *            wget -q -O /dev/null https://ahangban.ir/bot/auto.php
- *            یا   php /home/USER/public_html/bot/auto.php
- *        به درخواست‌های بدون یوزر/رمز فقط یک خط خلاصه نشان داده می‌شود؛ برای دیدن گزارش کامل
- *        auto.php?report=1 را در مرورگر باز کنید و با یوزر/رمز ربات وارد شوید.
- *   ب) اگر BM_AUTH_PASS تعریف نشده باشد، مثل بقیه‌ی فایل‌های ربات یوزر/رمز لازم است:
- *            wget -q -O /dev/null --user='sajad' --password='رمز' https://ahangban.ir/bot/auto.php
+ *   الف) برای اتصال خودکار به هاست دانلود، BM_AUTH_PASS را فقط در wp-config.php/متغیر محیطی سرور تعریف کنید.
+ *        اجرای HTTP بدون Basic Auth فقط با توکن جداگانه‌ی تصادفی (حداقل ۳۲ نویسه) مجاز است؛
+ *        BM_AUTO_TOKEN را در همان wp-config.php/محیط سرور تعریف کنید و در کران، هدر X-BM-Auto-Token بفرستید:
+ *            define('BM_AUTO_TOKEN', 'توکن-تصادفی-حداقل-۳۲-نویسه');
+ *            curl -fsS -H "X-BM-Auto-Token: $BM_AUTO_TOKEN" https://ahangban.ir/bot/auto.php
+ *            یا   php /home/USER/public_html/bot/auto.php  (اجرای CLI نیازی به توکن ندارد)
+ *        درخواست‌های توکن‌دار فقط خلاصه می‌گیرند؛ گزارش کامل و آزادکردن قفل همچنان Basic Auth می‌خواهند.
+ *   ب) بدون BM_AUTO_TOKEN معتبر، برای درخواست HTTP مثل بقیه‌ی فایل‌های ربات یوزر/رمز لازم است؛
+ *        BM_AUTH_PASS به‌تنهایی مجوز اجرای عمومی این endpoint نیست.
  *   هر ۵ دقیقه یک بار کافی است (0,5,10,15,... * * * *). اجراهای هم‌زمان قفل می‌شوند («اجرای قبلی هنوز تمام نشده است»
  *   یعنی همان لحظه اجرای کران در جریان است — طبیعی است؛ اگر اجرایی قطع شده باشد قفل بعد از ۱۰ دقیقه ($lock_minutes) خودش
  *   آزاد می‌شود یا با auto.php?unlock=1 (با یوزر/رمز ربات) همان لحظه).
@@ -238,7 +240,7 @@ function bm_auto_item_kind($title, $url) {
 
 /** نام فارسی نوع آیتم برای گزارش */
 function bm_auto_kind_label($kind) {
-    $labels = ['music' => 'تک‌آهنگ', 'video' => 'موزیک ویدیو', 'album' => 'آلبوم', 'playlist' => 'پلی‌لیست'];
+    $labels = ['music' => 'تک‌آهنگ', 'video' => 'موزیک ویدیو', 'album' => 'آلبوم', 'madahi' => 'مداحی / نوحه', 'playlist' => 'پلی‌لیست'];
     return isset($labels[$kind]) ? $labels[$kind] : (string) $kind;
 }
 
@@ -301,15 +303,24 @@ function bm_auto_finish() {
 
 /* -------------------------------------------------------
  |  1) دسترسی
- |  - یوزر/رمز فرستاده شده یا ?report=1 یا ?unlock=1 → باید درست باشد (گزارش کامل / آزاد کردن قفل)
- |  - بدون یوزر/رمز ولی BM_AUTH_PASS روی سرور تعریف شده → اجرا مجاز است، فقط خلاصه چاپ می‌شود (کران)
- |  - در غیر این صورت → 401
+ |  - CLI: اجرا مجاز است (برای cron محلی)
+ |  - HTTP: Basic Auth، مگر این‌که BM_AUTH_PASS و توکن مستقل BM_AUTO_TOKEN معتبر باشند
+ |  - توکن header فقط اجرای خلاصه را مجاز می‌کند؛ report/unlock همیشه Basic Auth می‌خواهند
  * ------------------------------------------------------ */
+if (PHP_SAPI !== 'cli' && function_exists('bm_auth_require_https')) {
+    bm_auth_require_https(); // bearer-token execution is also HTTPS-only; it does not enter bm_require_auth() below
+}
 $bm_server_pass = (defined('BM_AUTH_PASS') && (string) BM_AUTH_PASS !== '') || (string) getenv('BM_AUTH_PASS') !== '';
+$bm_auto_token = defined('BM_AUTO_TOKEN') ? (string) BM_AUTO_TOKEN : (string) getenv('BM_AUTO_TOKEN');
+$bm_request_token = isset($_SERVER['HTTP_X_BM_AUTO_TOKEN']) ? trim((string) $_SERVER['HTTP_X_BM_AUTO_TOKEN']) : '';
+$bm_token_valid = strlen($bm_auto_token) >= 32 && $bm_request_token !== '' && hash_equals($bm_auto_token, $bm_request_token);
 list($bm_req_user) = bm_auth_request_credentials();
 $bm_quiet = false;
+$bm_unattended_http = $bm_server_pass && $bm_token_valid;
 
-if ($bm_req_user !== null || isset($_GET['report']) || isset($_GET['unlock']) || !$bm_server_pass) {
+if (PHP_SAPI !== 'cli' && $bm_req_user === null && !isset($_GET['report']) && !isset($_GET['unlock']) && $bm_unattended_http) {
+    $bm_quiet = true;
+} else {
     if ($bm_req_user === null && !$bm_server_pass && PHP_SAPI !== 'cli') {
         // زیر صفحه‌ی 401 دلیل لازم بودن یوزر/رمز را هم نشان بده (برای عیب‌یابی)
         register_shutdown_function(function () {
@@ -317,8 +328,6 @@ if ($bm_req_user !== null || isset($_GET['report']) || isset($_GET['unlock']) ||
         });
     }
     bm_require_auth();
-} elseif (PHP_SAPI !== 'cli') {
-    $bm_quiet = true;
 }
 
 if (PHP_SAPI !== 'cli') {
@@ -454,6 +463,9 @@ foreach ($auto_media as $kind => $media) {
     $media_all[$kind]   = $all;
     $media_items[$kind] = array_slice($all, 0, $max_media_items, true);
     echo '<p>' . esc_html($media['list']) . ': ' . esc_html($media['url']) . ' (' . count($all) . ' آیتم؛ ' . count($media_items[$kind]) . ' آیتم اول بررسی می‌شود)</p>';
+    foreach ((array) ($listing['warnings'] ?? []) as $warning) {
+        echo '<p>هشدار فهرست ' . esc_html($media['list']) . ': ' . esc_html($warning) . '</p>';
+    }
 }
 if (!empty($media_off)) {
     $off_lines = [];
@@ -630,11 +642,11 @@ echo '<p>در حال ثبت' . ($cand_kind !== 'music' ? ' (' . bm_auto_kind_lab
 
 /* -------------------------------------------------------
  |  5) ثبت پست — یک آیتم در هر اجرا
- |  آیتم فید که از نامک معلوم نبود: صفحه خوانده می‌شود؛ اگر موزیک ویدیو یا آلبوم بود (و ارسال خودکارش روشن) به مسیر پست‌ساز
- |  می‌رود، وگرنه script.php (که همان صفحه را از حافظه می‌گیرد — bm_source_http_get) تک‌آهنگ را ثبت می‌کند
+ |  آیتم فید که از نامک معلوم نبود: صفحه خوانده می‌شود؛ اگر موزیک ویدیو/آلبوم یا آهنگ ژانر religious بود، در صورت نصب پست‌ساز
+ |  به مسیر نوع‌محور می‌رود؛ وگرنه script.php (که همان صفحه را از حافظه می‌گیرد — bm_source_http_get) ثبتش می‌کند.
  * ------------------------------------------------------ */
 $media_hints = ['artist' => '', 'song' => '', 'artist_en' => ''];
-if ($cand_kind === 'music' && !empty($media_items)) {
+if ($cand_kind === 'music') {
     $probe = bm_source_http_get($candidate, 40);
     if ($probe['body'] !== '' && $probe['code'] < 400) {
         $probe_base   = $probe['url'] !== '' ? $probe['url'] : $candidate;
@@ -648,6 +660,9 @@ if ($cand_kind === 'music' && !empty($media_items)) {
             // صفحه‌ی خودِ آلبوم: بخش «ترک‌های آلبوم» دارد و لینک 320/128 خودش را ندارد؛ صفحه‌ی یک قطعه‌ی آلبوم (لینک 320/128 دارد و
             // نوعش هم album است) مثل قبل به script.php می‌رود که آن را «رد شد» می‌کند
             $cand_kind = 'album';
+        } elseif ($probe_parsed['kind'] === 'music' && $postsaz_dir !== '' && function_exists('bm_source_subkind') && bm_source_subkind($probe_result) === 'madahi') {
+            // مذهبی/religious پایه‌اش «music» است؛ با قالب/دسته‌ی Madahi پست‌ساز ثبتش می‌کنیم.
+            $cand_kind = 'madahi';
         }
         if ($cand_kind !== 'music') {
             $GLOBALS['bm_auto_job']['kind'] = $cand_kind;

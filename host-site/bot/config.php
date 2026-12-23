@@ -33,6 +33,7 @@ $bot_dl_subdomain = "dl";
  |  $bot_source_artist_url : صفحه‌ی فهرست آهنگ‌های یک هنرمند برای «آرشیو هنرمندان» ({artist} = نامک انگلیسی هنرمند)
  |  $bot_source_artist_video_url / _album_url / _podcast_url / _remix_url : همان برای تب‌های «موزیک ویدیوها»، «آلبوم‌ها»،
  |                   «پادکست‌ها» و «ریمیکس‌ها»ی آرشیو (خالی = از $bot_source_artist_url ساخته می‌شود: /musics → /videos، /albums، /podcasts، /remix)
+ |  $bot_source_madahi_url : آرشیو مذهبی کامل (/genre/religious)؛ فهرست آن صفحه‌بندی مسیر /page/{n} دارد و جدا از نقشه‌ی سایت خوانده می‌شود
  |  $bot_fullarchive_sitemap : نقشه‌ی سایت اصلی سایت مبدأ (sitemap index) برای «فول آرشیو» (full-archive/) — فهرست همه‌ی پست‌ها
  |                   (post-sitemap*.xml) و همه‌ی هنرمندان (artists-sitemap*.xml) از همین‌جا خوانده می‌شود
  |  آزمایش: bot/source-test.php?url=لینک-آهنگ   و   bot/source-test.php?feed=1
@@ -57,6 +58,7 @@ $bot_source_artist_video_url = 'https://www.mybia2music.com/artists/{artist}/vid
 $bot_source_artist_album_url = 'https://www.mybia2music.com/artists/{artist}/albums';
 $bot_source_artist_podcast_url = 'https://www.mybia2music.com/artists/{artist}/podcasts';
 $bot_source_artist_remix_url   = 'https://www.mybia2music.com/artists/{artist}/remix';
+$bot_source_madahi_url        = 'https://www.mybia2music.com/genre/religious';
 $bot_fullarchive_sitemap       = 'https://www.mybia2music.com/sitemap.xml';
 $bot_auto_video       = true;
 $bot_auto_album       = true;
@@ -82,12 +84,13 @@ $bot_auth_hash = '$2y$10$r2pNbsZs6jdQcajpFLF3Yu7/y31ykm.RvlqMrK.XASoItSB.K94ya';
 
 /* -------------------------------------------------------
  |  دسته‌بندی پست‌ها (آیدی عددی دسته در وردپرس)
- |  $cat_music    : به همه‌ی پست‌ها داده می‌شود (خودکار و دستی)
- |  $cat_featured : فقط به پست‌هایی که دستی ارسال می‌شوند (robo.php و آرشیو هنرمندان)
- |  برای غیرفعال کردن دسته‌ی منتخب مقدارش را 0 بگذارید.
+ |  $cat_music    : دسته‌ی پیش‌فرض آهنگ‌های عادی (خودکار و دستی)
+ |  $cat_featured : فقط برای پست‌هایی که دستی ارسال می‌شوند (robo.php و آرشیو هنرمندان)
+ |  زیرنوع مداحی از نامک دسته‌ی موجود «madahi» در زمان اجرا پیدا می‌شود؛ برای آن شناسه‌ی ثابت یا ساخت دسته استفاده نمی‌شود.
+ |  برای غیرفعال کردن دسته‌ی منتخب مقدار $cat_featured را 0 بگذارید.
  * ------------------------------------------------------ */
 $cat_music    = 3;    // دانلود آهنگ
-$cat_featured = 249;  // آثار منتخب
+$cat_featured = 0;    // غیرفعال؛ برای افزودن دوباره، آیدی دسته‌ی آثار منتخب را بگذارید
 
 /* -------------------------------------------------------
  |  نویسنده‌ی پست‌های ربات
@@ -273,3 +276,7 @@ $bot_watermark_plate_size    = 13;       // ضلع پلاک مربع، درصد 
 $bot_watermark_plate_radius  = 10;       // گردی گوشه‌ها، درصد ضلع کوچک‌تر پلاک (0 = تیز، 50 = کاملاً گرد)
 $bot_watermark_plate_style   = 'glass';  // 'glass' = شیشه‌ای: کاورِ زیر پلاک تار می‌شود + لبه و درخشش روشن ملایم | 'solid' = پلاک پر و ساده (مثل رادیوجوان)
 $bot_watermark_plate_opacity = 72;       // پُری پلاک، درصد: 100 = کاملاً پر (شیشه‌ای و ساده یکی می‌شوند)، 60–85 = شیشه‌ای خوب؛ حداقل 10. لوگو خودش همیشه پر می‌ماند
+
+
+/* Optional unified-panel overrides: allow-listed, validated JSON; no effect before a value is saved. */
+require_once __DIR__ . '/dashboard-settings.php';

@@ -25,6 +25,8 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+require_once __DIR__ . '/source.php';
+
 /** آرایه‌ی نتیجه با کلیدهای ثابت (همان ساختار JSON مسیر تک‌آهنگ + warning) */
 function bm_media_result($status, $reason, $message, array $extra = []) {
     $data = array_merge([
@@ -162,25 +164,34 @@ function bm_media_report_row(array $report, $label) {
 
 /**
  * ورودی اصلی: ثبت یک موزیک ویدیو، آلبوم، پادکست یا ریمیکس از لینک صفحه‌ی مبدأ
- *   $type  : video | album | podcast | remix (کلید نوع در postsaz/config.php؛ هر نوع تک‌فایلی دیگر آن فایل هم پذیرفته می‌شود)
+ *   $type  : video | album | podcast | remix | madahi (کلید نوع در postsaz/config.php؛ هر نوع تک‌فایلی دیگر آن فایل هم پذیرفته می‌شود)
  *   $hints : ['artist' => نام فارسی خواننده از فهرست, 'song' => نام فارسی اثر از فهرست, 'artist_en' => نام انگلیسی خواننده (از نامک جستجو)]
  *            نام‌های فارسی فهرست (همان‌هایی که وضعیت و عنوان در آرشیو با آن‌ها حساب شده) بر نام‌های صفحه مقدم‌اند
  *   $same_title : true = اگر عنوان تکراری بود با شماره ثبت شود
  */
 function bm_media_import($type, $url, array $hints, $same_title) {
+    $url = trim((string) $url);
+    if ($url === '' || !filter_var($url, FILTER_VALIDATE_URL)) {
+        return bm_media_result('error', 'input', 'لینک مبدأ معتبر نیست.');
+    }
     $type     = (string) $type;
     $type_cfg = $type !== '' ? ps_type($type) : null;
     if (!$type_cfg && in_array($type, ['video', 'album'], true)) {
         $type_cfg = ps_module_type($type); // کلید نوع در config عوض شده ولی ماژول هست
     }
     if (!$type_cfg) {
-        return bm_media_result('error', 'config', 'نوع «' . $type . '» در postsaz/config.php تعریف نشده است (video، album، podcast، remix …).');
+        return bm_media_result('error', 'config', 'نوع «' . $type . '» در postsaz/config.php تعریف نشده است (video، album، podcast، remix، madahi …).');
     }
     if (!in_array($type_cfg['module'], ['video', 'album', 'single'], true)) {
         return bm_media_result('error', 'input', 'نوع «' . $type . '» قابل ثبت از لینک مبدأ نیست (ماژول ' . $type_cfg['module'] . ').');
     }
 
-    // همین لینک قبلاً ثبت شده (متای _bm_source_url) → مثل ربات همیشه رد می‌شود
+    // قفل canonical بین auto، manual، Full Archive و postsaz مشترک است؛ در صورت اشغال/خطای قفل امن متوقف می‌شویم.
+    if (!function_exists('bm_source_lock_hold') || !bm_source_lock_hold($url, 15)) {
+        return bm_media_result('error', 'busy', 'ارسال همین لینک در مسیر دیگری هم‌زمان در حال انجام است یا قفل دیتابیس در دسترس نیست؛ چیزی ساخته نشد. چند لحظه بعد دوباره تلاش کنید.');
+    }
+
+    // همین لینک قبلاً ثبت شده (متای _bm_source_url یا کلید canonical) → مثل ربات همیشه رد می‌شود
     $source_exists = bm_post_id_by_source_url($url);
     if ($source_exists) {
         return bm_media_result('exists', 'source', 'همین لینک قبلاً ثبت شده (ID ' . $source_exists . ')', [
@@ -223,14 +234,28 @@ function bm_media_import($type, $url, array $hints, $same_title) {
         'artist_en'  => bm_clean_text(isset($hints['artist_en']) ? $hints['artist_en'] : ''),
         'same_title' => (bool) $same_title,
     ];
-    if ($type_cfg['module'] === 'video') {
-        return bm_media_video($ctx);
+    // موتور موجود دست‌نخورده می‌ماند؛ فقط منبع را به ps_insert_draft می‌دهیم تا نشانگر تکرار بلافاصله بعد از ساخت draft ذخیره شود.
+    $had_source_url = array_key_exists('bm_source_import_url', $GLOBALS);
+    $previous_source_url = $had_source_url ? $GLOBALS['bm_source_import_url'] : null;
+    $GLOBALS['bm_source_import_url'] = $url;
+    try {
+        if ($type_cfg['module'] === 'video') {
+            $result = bm_media_video($ctx);
+        } else {
+            $result = $type_cfg['module'] === 'album' ? bm_media_album($ctx) : bm_media_single($ctx);
+        }
+    } finally {
+        if ($had_source_url) {
+            $GLOBALS['bm_source_import_url'] = $previous_source_url;
+        } else {
+            unset($GLOBALS['bm_source_import_url']);
+        }
     }
-    return $type_cfg['module'] === 'album' ? bm_media_album($ctx) : bm_media_single($ctx);
+    return $result;
 }
 
 /* -------------------------------------------------------
- |  تک‌فایلی: پادکست / ریمیکس (ماژول single پست‌ساز — همان فرم «تک‌آهنگ» پست‌ساز با نوع podcast / remix)
+ |  تک‌فایلی: پادکست / ریمیکس / مداحی (ماژول single پست‌ساز با نوع متناظر از postsaz/config.php)
  * ------------------------------------------------------ */
 
 function bm_media_single(array $ctx) {
@@ -534,6 +559,7 @@ function bm_media_finish(array $ctx, array $report, array $notes) {
     }
 
     update_post_meta($post_id, '_bm_source_url', esc_url_raw($ctx['url']));
+    update_post_meta($post_id, '_bm_source_key', bm_source_identity($ctx['url']));
     $page = $ctx['page'];
     foreach (['genre' => 'style', 'mood' => 'mood'] as $meta => $key) {
         if (!empty($page[$key])) {

@@ -1,7 +1,7 @@
 <?php
 /**
  * پست‌ساز آهنگ‌بان — پنل ثبت دستی
- *   تک‌آهنگ (آهنگ / مداحی / پادکست) ، تب‌های جداگانه‌ی تک‌آهنگ («آهنگ ترند»، «ریمیکس» — نوع‌هایی که در
+ *   تک‌آهنگ (آهنگ / مداحی-نوحه / پادکست) ، تب‌های جداگانه‌ی تک‌آهنگ («آهنگ ترند»، «ریمیکس»، «مداحی / نوحه» — نوع‌هایی که در
  *   postsaz/config.php کلید tab دارند) ، موزیک ویدیو ، آلبوم ، آپلود فایل روی هاست دانلود
  *
  * ورود با همان یوزر/رمز ربات (HTTP Basic Auth). فرم‌ها به submit.php ارسال می‌شوند.
@@ -30,7 +30,7 @@ $dl_folders   = ps_dl_folders();
 $defaults_map = [];
 foreach (ps_types() as $key => $type) {
     $defaults_map[$key] = array_values(array_unique(array_merge(
-        array_map('intval', (array) (isset($type['categories']) ? $type['categories'] : [])),
+        ps_type_category_ids($type),
         $extra_cats
     )));
 }
@@ -49,6 +49,9 @@ function ps_ui_single_form($tab, array $types, array $defaults_map, array $categ
     ?>
     <?php if ($tab !== 'single' && !empty($first['note'])) : ?>
     <p class="ps-note"><?php echo ps_h($first['note']); ?></p>
+    <?php endif; ?>
+    <?php if ($tab !== 'single' && !empty($first['category_slug']) && empty(ps_type_category_ids($first))) : ?>
+    <p class="ps-alert">دسته‌ی موجود با نامک «<?php echo ps_h(sanitize_title((string) $first['category_slug'])); ?>» در وردپرس پیدا نشد؛ این نوع تا زمان تنظیم دسته ثبت نمی‌شود و دسته‌ی تازه‌ای ساخته نخواهد شد.</p>
     <?php endif; ?>
     <form method="post" action="submit.php" enctype="multipart/form-data" class="ps-form" data-defaults='<?php echo ps_h(wp_json_encode($defaults_map)); ?>'>
         <input type="hidden" name="module" value="single">

@@ -6,6 +6,7 @@
  *   bot/source-test.php?url=…&mode=api          → همان لینک با API قدیمی (مقایسه)
  *   bot/source-test.php?feed=1                  → فهرست آیتم‌های جدید که auto.php می‌بیند ($bot_feed_urls در config.php) + فهرست‌های
  *                                                 ویدیوها و آلبوم‌ها برای ارسال خودکار ($bot_auto_video_url / $bot_auto_album_url)
+ *   bot/source-test.php?madahi=1&page=2       → فقط همان صفحه از آرشیو religious (تعداد parseشده، نام‌ها و تصویرها؛ بدون نوشتن)
  * با یوزر/رمز پنل ربات باز می‌شود.
  */
 include('config.php');
@@ -23,6 +24,8 @@ header('Content-Type: text/html; charset=utf-8');
 $st_url  = isset($_GET['url']) ? trim((string) wp_unslash($_GET['url'])) : '';
 $st_mode = isset($_GET['mode']) && in_array($_GET['mode'], ['auto', 'page', 'api'], true) ? $_GET['mode'] : '';
 $st_feed = !empty($_GET['feed']);
+$st_madahi = !empty($_GET['madahi']);
+$st_madahi_page = isset($_GET['page']) ? max(1, min(250, (int) $_GET['page'])) : 1;
 
 function st_h($text) {
     return esc_html((string) $text);
@@ -65,11 +68,42 @@ ol{padding-right:22px}ol li{font-size:13px}code{background:#f3f4f6;padding:1px 5
             <button type="submit">خواندن صفحه</button>
             <button type="submit" name="mode" value="api" class="btn gray">با API قدیمی</button>
             <a class="btn gray" href="?feed=1">فهرست آیتم‌های جدید (auto.php)</a>
+            <a class="btn gray" href="?madahi=1&page=1">آزمایش صفحه‌ی اول آرشیو مداحی</a>
         </p>
     </form>
     <p class="note">حالت فعلی در config.php: <code>$bot_source_parser = '<?php echo st_h(isset($bot_source_parser) ? $bot_source_parser : 'auto'); ?>'</code> — این صفحه چیزی ثبت نمی‌کند.</p>
 </div>
 <?php
+if ($st_madahi) {
+    $st_madahi_base = isset($bot_source_madahi_url) && is_string($bot_source_madahi_url)
+        ? trim($bot_source_madahi_url)
+        : 'https://www.mybia2music.com/genre/religious';
+    $st_madahi_url = $st_madahi_page === 1 ? $st_madahi_base : bm_source_listing_page_url($st_madahi_base, $st_madahi_page);
+    $t0 = microtime(true);
+    $listing = bm_source_listing_items($st_madahi_url, 5000, 1);
+    echo '<div class="box"><h2>آزمایش آرشیو مداحی — صفحه‌ی ' . number_format_i18n($st_madahi_page) . ' (' . round(microtime(true) - $t0, 1) . ' ثانیه)</h2>';
+    echo '<p class="note">' . st_h($st_madahi_url) . ' — فقط همین صفحه خوانده می‌شود؛ هیچ ردیفی در وردپرس/فول‌آرشیو نوشته و هیچ پستی منتشر نمی‌شود.</p>';
+    if (empty($listing['items'])) {
+        echo '<p class="bad">صفحه خوانده نشد: ' . st_h($listing['error']) . '</p>';
+    } else {
+        echo '<p class="ok">' . number_format_i18n(count($listing['items'])) . ' آیتم از ' . number_format_i18n($listing['pages']) . ' صفحه‌ی درخواست‌شده parse شد.</p><ol>';
+        $shown = 0;
+        foreach ($listing['items'] as $url => $row) {
+            if ($shown++ >= 20) break;
+            echo '<li><a href="' . esc_url($url) . '" target="_blank" rel="noopener">' . st_h($row['title'] !== '' ? $row['title'] : bm_source_title_from_url($url)) . '</a>'
+                . ' — ' . st_h($row['artist']) . ' / ' . st_h($row['song'])
+                . (!empty($row['image']) ? ' <span class="note">[کاور پیدا شد]</span>' : ' <span class="bad">[کاور پیدا نشد]</span>')
+                . ' <span class="note">' . st_h($url) . '</span></li>';
+        }
+        echo '</ol>';
+    }
+    if (!empty($listing['error'])) echo '<p class="bad">' . st_h($listing['error']) . '</p>';
+    foreach ((array) $listing['warnings'] as $warning) echo '<p class="bad">' . st_h($warning) . '</p>';
+    echo '<p>';
+    if ($st_madahi_page > 1) echo '<a class="btn gray" href="?madahi=1&amp;page=' . ($st_madahi_page - 1) . '">صفحه‌ی قبل</a> ';
+    echo '<a class="btn" href="?madahi=1&amp;page=' . min(250, $st_madahi_page + 1) . '">صفحه‌ی بعد</a></p></div>';
+}
+
 if ($st_feed) {
     $feed_urls = (isset($bot_feed_urls) && is_array($bot_feed_urls) && !empty($bot_feed_urls))
         ? $bot_feed_urls
@@ -110,13 +144,16 @@ if ($st_feed) {
         if (empty($listing['items'])) {
             echo '<p class="bad">' . st_h($listing['error']) . '</p>';
         } else {
-            echo '<p class="ok">' . count($listing['items']) . ' آیتم (جدیدترین اول)؛ auto.php ' . $st_media_items . ' آیتم اول را بررسی می‌کند ($bot_auto_media_items)</p><ol>';
+            echo '<p class="ok">' . count($listing['items']) . ' آیتم در ' . (int) $listing['pages'] . ' صفحه (جدیدترین اول)؛ auto.php ' . $st_media_items . ' آیتم اول را بررسی می‌کند ($bot_auto_media_items)</p><ol>';
             foreach ($listing['items'] as $url => $row) {
                 echo '<li><a href="?url=' . rawurlencode($url) . '">' . st_h($row['title'] !== '' ? $row['title'] : bm_source_title_from_url($url)) . '</a>'
                     . ($row['artist'] === '' ? ' <span class="bad">(نام خواننده از فهرست خوانده نشد؛ از خود صفحه خوانده می‌شود)</span>' : '')
                     . ' <span class="note">' . st_h($url) . '</span></li>';
             }
             echo '</ol>';
+        }
+        foreach ((array) $listing['warnings'] as $warning) {
+            echo '<p class="bad">' . st_h($warning) . '</p>';
         }
         echo '</div>';
     }

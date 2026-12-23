@@ -10,7 +10,7 @@
 </IfModule>
 
 # جلوگیری از دسترسی مستقیم به فایل‌های تنظیمات و احراز هویت
-<FilesMatch "^(config|auth|script)\.php$">
+<FilesMatch "^(config|auth|script|dashboard-settings)\.php$">
     <IfModule mod_authz_core.c>
         Require all denied
     </IfModule>

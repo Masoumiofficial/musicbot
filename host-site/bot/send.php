@@ -23,6 +23,7 @@ if (!function_exists('bm_send_probe')) {
             'album'    => 'آلبوم',
             'podcast'  => 'پادکست',
             'remix'    => 'ریمیکس',
+            'madahi'   => 'مداحی / نوحه',
             'track'    => 'قطعه‌ی داخل آلبوم',
             'playlist' => 'پلی‌لیست',
         ];
@@ -30,7 +31,7 @@ if (!function_exists('bm_send_probe')) {
     }
 
     /**
-     * حدس نوع از نامک لینک (بدون خواندن صفحه؛ برای نمایش در فهرست‌ها): album | video | remix | podcast | '' (تک‌آهنگ یا نامعلوم)
+     * حدس نوع از نامک لینک (بدون خواندن صفحه؛ برای نمایش در فهرست‌ها): album | video | remix | podcast | madahi | ''
      */
     function bm_send_guess_kind($url) {
         $path = strtolower((string) parse_url((string) $url, PHP_URL_PATH));
@@ -46,6 +47,9 @@ if (!function_exists('bm_send_probe')) {
         }
         if (preg_match('#(?:^|-)(?:remix|ramix|rmx)(?:-|$)#', $slug)) {
             return 'remix';
+        }
+        if (preg_match('#(?:^|-)(?:religious|islamic|madahi|noheh?|noha)(?:-|$)#', $slug)) {
+            return 'madahi';
         }
         if (preg_match('#(?:^|-)(?:podcast|podcasts|radio|mix|mixland|episode)(?:-|$)#', $slug)) {
             return 'podcast';
@@ -64,7 +68,7 @@ if (!function_exists('bm_send_probe')) {
     /**
      * خواندن صفحه‌ی مبدأ و تشخیص نوع واقعی (همان قاعده‌ی auto.php):
      *   video → موزیک ویدیو؛ album بدون لینک 320/128 خودش و با بخش «ترک‌های آلبوم» → آلبوم؛ album با لینک فایل → قطعه‌ی آلبوم (track)؛
-     *   playlist → پلی‌لیست؛ music → تک‌آهنگ، و اگر ژانرش پادکست/ریمیکس بود → podcast / remix
+     *   playlist → پلی‌لیست؛ music → تک‌آهنگ، و اگر ژانر یا نامک صفحه پادکست/ریمیکس/مذهبی را نشان دهد → نوع همان‌گروه
      * خروجی: ['ok', 'error', 'kind', 'type' (کلید مسیر ثبت یا '' = رد), 'artist', 'song', 'artist_en', 'song_en', 'image', 'date',
      *          'album_url', 'has_file', 'page' (نتیجه‌ی bm_source_parse)]
      */
@@ -111,6 +115,14 @@ if (!function_exists('bm_send_probe')) {
             $out['type'] = '';
         } else {
             $sub = !empty($page) && function_exists('bm_source_subkind') ? bm_source_subkind($page) : '';
+            if ($sub === '') {
+                // بعضی صفحه‌های remix/podcast/religious در سایت مبدأ با kind=music و بدون ژانر قابل‌خواندن برمی‌گردند؛
+                // نامک لینک را هم مثل تشخیص اولیه‌ی فول آرشیو بررسی کن تا قالب پست/دسته اشتباه نشود.
+                $slug_kind = bm_send_guess_kind($base);
+                if (in_array($slug_kind, ['podcast', 'remix', 'madahi'], true)) {
+                    $sub = $slug_kind;
+                }
+            }
             $out['kind'] = $sub !== '' ? $sub : 'music';
             $out['type'] = $out['kind'];
             if ($parsed['error'] !== '' && empty($page)) {
@@ -124,20 +136,20 @@ if (!function_exists('bm_send_probe')) {
     function bm_send_manual_url() {
         $urlsite = isset($GLOBALS['urlsite']) && is_string($GLOBALS['urlsite']) ? trim($GLOBALS['urlsite']) : '';
         if ($urlsite !== '') {
-            return rtrim($urlsite, '/') . '/bot/manual.php';
+            $home = rtrim($urlsite, '/');
+        } elseif (function_exists('home_url')) {
+            $home = rtrim((string) home_url('/'), '/');
+        } else {
+            return ''; // never derive a credential-bearing destination from the request Host header
         }
-        if (function_exists('home_url')) {
-            $home = (string) home_url('/');
-            if ($home !== '') {
-                return rtrim($home, '/') . '/bot/manual.php';
-            }
+        $parts = @parse_url($home);
+        if (!is_array($parts) || strtolower((string) ($parts['scheme'] ?? '')) !== 'https'
+            || empty($parts['host']) || !empty($parts['user']) || !empty($parts['pass'])
+            || !empty($parts['query']) || !empty($parts['fragment'])) {
+            return ''; // Basic Auth must not be sent over HTTP or to a user-controlled URL
         }
-        $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-            || (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower((string) $_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https')
-            || (isset($_SERVER['SERVER_PORT']) && (int) $_SERVER['SERVER_PORT'] === 443);
-        return ($https ? 'https' : 'http') . '://' . (string) ($_SERVER['HTTP_HOST'] ?? 'localhost') . '/bot/manual.php';
+        return $home . '/bot/manual.php';
     }
-
     /**
      * تک‌آهنگ: ارسال به bot/manual.php با همان یوزر/رمز (مسیر کامل ربات: عنوان «دانلود آهنگ …»، ترم‌ها، واترمارک، هاست دانلود …)
      * خروجی: نتیجه‌ی خوانده‌شده از نشانگر BM_RESULT ربات (status ok | exists | error)
@@ -148,15 +160,38 @@ if (!function_exists('bm_send_probe')) {
             return bm_send_result('error', 'auth', 'یوزر/رمز پنل ربات در دسترس نیست (برای فراخوانی bot/manual.php لازم است).');
         }
         $manual_url = bm_send_manual_url();
-        $ch         = curl_init($manual_url);
-        curl_setopt($ch, CURLOPT_POST, 1);
-        curl_setopt($ch, CURLOPT_POSTFIELDS, ['link' => (string) $url, 'same_title' => $same_title ? '1' : '0']);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-        curl_setopt($ch, CURLOPT_HTTPAUTH, CURLAUTH_BASIC);
-        curl_setopt($ch, CURLOPT_USERPWD, $userpwd);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 30);
-        curl_setopt($ch, CURLOPT_TIMEOUT, 900);
+        if ($manual_url === '') {
+            return bm_send_result('error', 'setup', 'آدرس HTTPS معتبر سایت برای تماس امن با bot/manual.php تنظیم نشده است.');
+        }
+        if (!function_exists('curl_init') || !function_exists('curl_setopt_array')) {
+            return bm_send_result('error', 'setup', 'cURL extension is unavailable; no authenticated request was sent.');
+        }
+        $ch = curl_init($manual_url);
+        $options = [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => ['link' => (string) $url, 'same_title' => $same_title ? '1' : '0'],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+            CURLOPT_HTTPAUTH => CURLAUTH_BASIC,
+            CURLOPT_USERPWD => $userpwd,
+            CURLOPT_CONNECTTIMEOUT => 30,
+            CURLOPT_TIMEOUT => 900,
+        ];
+        if (!curl_setopt_array($ch, $options)) {
+            if (PHP_VERSION_ID < 80000) {
+                curl_close($ch);
+            }
+            return bm_send_result('error', 'setup', 'تنظیمات امن cURL اعمال نشد؛ اطلاعات ورود ارسال نشد.');
+        }
+        if (!function_exists('bm_source_pin_curl') || !bm_source_pin_curl($ch, $manual_url, true)) {
+            if (PHP_VERSION_ID < 80000) {
+                curl_close($ch);
+            }
+            return bm_send_result('error', 'setup', 'مقصد HTTPS عمومی یا DNS قابل pin نیست؛ اطلاعات ورود ارسال نشد.');
+        }
         $body  = curl_exec($ch);
         $errno = curl_errno($ch);
         $error = curl_error($ch);
@@ -197,7 +232,7 @@ if (!function_exists('bm_send_probe')) {
      * ثبت یک لینک مبدأ
      *   $hints      : ['artist', 'song', 'artist_en'] نام‌های فهرست (اختیاری؛ برای مسیر پست‌ساز بر نام‌های صفحه مقدم‌اند)
      *   $same_title : عنوان تکراری با شماره ثبت شود
-     *   $type       : '' = نوع از خودِ صفحه تشخیص داده می‌شود؛ یا music | video | album | podcast | remix برای اجبار مسیر
+     *   $type       : '' = نوع از خودِ صفحه تشخیص داده می‌شود؛ یا music | video | album | podcast | remix | madahi برای اجبار مسیر
      */
     function bm_send_import($url, array $hints = [], $same_title = false, $type = '') {
         $url = trim((string) $url);
