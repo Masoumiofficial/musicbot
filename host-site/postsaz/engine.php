@@ -706,7 +706,7 @@ function ps_switch_user() {
     return $author_id;
 }
 
-function ps_insert_draft($author_id, $title, $slug, $content) {
+function ps_insert_draft($author_id, $title, $slug, $content, array $identity_keys = [], $isrc = '') {
     $post_data = [
         'post_author'    => $author_id,
         'post_status'    => 'draft',
@@ -736,6 +736,9 @@ function ps_insert_draft($author_id, $title, $slug, $content) {
         if (function_exists('bm_source_identity')) {
             update_post_meta((int) $post_id, '_bm_source_key', bm_source_identity($source_url));
         }
+    }
+    if (!is_wp_error($post_id) && $post_id && $identity_keys && function_exists('bm_song_identity_store')) {
+        bm_song_identity_store((int) $post_id, $identity_keys, $isrc);
     }
     return $post_id;
 }
@@ -1281,6 +1284,26 @@ function ps_run_single() {
     }
     $names = ps_names($type, $artist, $song, $artist_en, $song_en);
 
+    $isrc_raw = ps_text('isrc');
+    $isrc = function_exists('bm_song_identity_isrc') ? bm_song_identity_isrc($isrc_raw) : '';
+    if ($isrc_raw !== '' && $isrc === '') {
+        return ps_fail($report, 'کد ISRC معتبر نیست؛ قالب آن دو حرف، سه نویسه، دو رقم و پنج رقم است (مثال: IRABC2600001).');
+    }
+    $identity_song = function_exists('bm_song_identity_track_title') ? bm_song_identity_track_title($song, $type['key']) : $song;
+    $identity_song_en = function_exists('bm_song_identity_track_title') ? bm_song_identity_track_title($song_en, $type['key']) : $song_en;
+    $identity_keys = function_exists('bm_song_identity_keys')
+        ? bm_song_identity_keys($artist, $identity_song, $isrc, $artist_en, $identity_song_en)
+        : [];
+    if (!$identity_keys || !function_exists('bm_song_identity_lock_hold') || !bm_song_identity_lock_hold($identity_keys, 5)) {
+        return ps_fail($report, 'قفل هویت آهنگ در دسترس نیست یا منبع دیگری همین قطعه را ثبت می‌کند؛ برای جلوگیری از نسخه‌ی تکراری چیزی ساخته نشد.');
+    }
+    $identity_duplicate = function_exists('bm_song_identity_find_post')
+        ? bm_song_identity_find_post($identity_keys, $isrc)
+        : 0;
+    if ($identity_duplicate) {
+        return ps_fail($report, 'همین آهنگ قبلاً ثبت شده است (ID ' . (int) $identity_duplicate . ' «' . get_the_title($identity_duplicate) . '»). اگر ضبط هم‌نام متفاوت است، ISRC هر دو ضبط را ثبت و بازبینی کنید؛ پست قدیمیِ بدون ISRC محافظه‌کارانه همسان در نظر گرفته می‌شود.');
+    }
+
     $cover = ps_source('cover_url', 'cover_file', ['image'], 'کاور');
     $m320  = ps_source('music320_url', 'music320_file', ['audio'], 'فایل 320');
     $m128  = ps_source('music128_url', 'music128_file', ['audio'], 'فایل 128');
@@ -1326,9 +1349,12 @@ function ps_run_single() {
     ]);
 
     $author_id = ps_switch_user();
-    $post_id   = ps_insert_draft($author_id, $names['title'], $names['slug'], $content);
+    $post_id   = ps_insert_draft($author_id, $names['title'], $names['slug'], $content, $identity_keys, $isrc);
     if (is_wp_error($post_id) || !$post_id) {
         return ps_fail($report, 'خطا در ایجاد پست: ' . (is_wp_error($post_id) ? $post_id->get_error_message() : 'نامشخص'));
+    }
+    if (function_exists('bm_song_identity_release_all')) {
+        bm_song_identity_release_all(); // کلید هویت همراه پیش‌نویس ذخیره شده؛ انتقال رسانه لازم نیست زیر قفل بماند.
     }
     $report['post_id'] = (int) $post_id;
     $report['title']   = $names['title'];

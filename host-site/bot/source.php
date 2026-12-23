@@ -466,8 +466,9 @@ if (!function_exists('bm_source_post_ids_by_urls')) {
  * هر آدرس در یک اجرا فقط یک بار از شبکه خوانده می‌شود (پاسخ‌های موفق چند آدرس آخر در حافظه می‌مانند): auto.php نوع صفحه را
  * قبل از ثبت می‌پرسد و بعد script.php / bot/media.php همان صفحه را دوباره می‌خوانند — بدون این حافظه دو بار دانلود می‌شد.
  *
- * $opts (اختیاری): 'accept' => هدر Accept دلخواه (مثلاً برای XML)، 'http1' => true (اجبار HTTP/1.1 — بعضی سرورها با HTTP/2 و
- *                  cURL قدیمی خطای PROTOCOL_ERROR می‌دهند)، 'memo' => false (بدون حافظه‌ی پاسخ؛ برای تلاش دوباره)
+ * $opts (اختیاری): 'accept' => هدر Accept دلخواه (مثلاً برای XML)، 'headers' => فقط Authorization/X-API-Key/X-API-Token،
+ *                  'http1' => true (اجبار HTTP/1.1 — بعضی سرورها با HTTP/2 و cURL قدیمی خطای PROTOCOL_ERROR می‌دهند)،
+ *                  'memo' => false (بدون حافظه‌ی پاسخ؛ برای تلاش دوباره)، 'max_bytes' => سقف پاسخ.
  */
 function bm_source_http_get($url, $timeout = 40, array $opts = []) {
     static $memo = [];
@@ -475,6 +476,23 @@ function bm_source_http_get($url, $timeout = 40, array $opts = []) {
     $use_memo = !array_key_exists('memo', $opts) || !empty($opts['memo']);
     $allow_external = !empty($opts['allow_external']);
     $max_bytes = isset($opts['max_bytes']) ? max(1024, min(33554432, (int) $opts['max_bytes'])) : 16777216;
+    $accept = !empty($opts['accept']) && is_string($opts['accept']) ? trim($opts['accept']) : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+    if ($accept === '' || strlen($accept) > 512 || preg_match('/[\r\n\x00]/', $accept)) {
+        $accept = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+    }
+    $custom_headers = [];
+    if (isset($opts['headers']) && is_array($opts['headers'])) {
+        foreach ($opts['headers'] as $name => $value) {
+            $name = is_string($name) ? trim($name) : '';
+            $value = is_scalar($value) ? trim((string) $value) : '';
+            if (!preg_match('/^(?:Authorization|X-API-Key|X-API-Token)$/i', $name)
+                || $value === '' || strlen($value) > 2048 || preg_match('/[\r\n\x00]/', $value)) {
+                continue;
+            }
+            $custom_headers[] = $name . ': ' . $value;
+        }
+    }
+    $memo_key = $url . '|request:' . hash('sha256', $accept . "\n" . implode("\n", $custom_headers));
     $out      = ['body' => '', 'code' => 0, 'error' => '', 'url' => $url];
     if (!$allow_external && !bm_source_url_is_allowed($url)) {
         $out['error'] = 'آدرس خارج از دامنه‌های سایت مبدأ تعریف‌شده در تنظیمات است';
@@ -484,15 +502,14 @@ function bm_source_http_get($url, $timeout = 40, array $opts = []) {
         $out['error'] = 'مقصد HTTPS عمومی نیست یا DNS آن قابل pin کردن نیست';
         return $out;
     }
-    if ($use_memo && isset($memo[$url])) {
-        return $memo[$url];
+    if ($use_memo && isset($memo[$memo_key])) {
+        return $memo[$memo_key];
     }
     if (!function_exists('curl_init')) {
         $out['error'] = 'cURL روی سرور فعال نیست';
         return $out;
     }
 
-    $accept   = !empty($opts['accept']) && is_string($opts['accept']) ? $opts['accept'] : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
     $deadline = microtime(true) + max(1, (int) $timeout);
     $current  = $url;
     $seen     = [];
@@ -518,6 +535,15 @@ function bm_source_http_get($url, $timeout = 40, array $opts = []) {
         $response_body = '';
         $too_large = false;
         $remaining = max(1, (int) ceil($deadline - microtime(true)));
+        $request_headers = [
+            'Accept: ' . $accept,
+            'Accept-Language: fa-IR,fa;q=0.9,en;q=0.7',
+        ];
+        $origin_host = strtolower(rtrim((string) parse_url($url, PHP_URL_HOST), '.'));
+        $current_host = strtolower(rtrim((string) parse_url($current, PHP_URL_HOST), '.'));
+        if ($origin_host !== '' && hash_equals($origin_host, $current_host)) {
+            $request_headers = array_merge($request_headers, $custom_headers);
+        }
         $ch = curl_init($current);
         $options = [
             CURLOPT_RETURNTRANSFER => false,
@@ -530,10 +556,7 @@ function bm_source_http_get($url, $timeout = 40, array $opts = []) {
             CURLOPT_SSL_VERIFYHOST => 2,
             CURLOPT_ENCODING       => '',
             CURLOPT_USERAGENT      => bm_source_user_agent(),
-            CURLOPT_HTTPHEADER     => [
-                'Accept: ' . $accept,
-                'Accept-Language: fa-IR,fa;q=0.9,en;q=0.7',
-            ],
+            CURLOPT_HTTPHEADER     => $request_headers,
             CURLOPT_HEADERFUNCTION => function ($handle, $header) use (&$location) {
                 if (stripos($header, 'Location:') === 0) {
                     $location = trim(substr($header, 9));
@@ -608,7 +631,7 @@ function bm_source_http_get($url, $timeout = 40, array $opts = []) {
         if (count($memo) >= 6) {
             array_shift($memo); // صفحه‌های قطعه‌های یک آلبوم زیادند؛ فقط چند تای آخر نگه داشته می‌شود
         }
-        $memo[$url] = $out;
+        $memo[$memo_key] = $out;
     }
     return $out;
 }
@@ -864,6 +887,41 @@ function bm_source_read($url) {
     return bm_source_parse($response['body'], $response['url'] !== '' ? $response['url'] : (string) $url);
 }
 
+/** Read and validate an ISRC from common schema.org identifier shapes. */
+function bm_source_isrc_from_node($node) {
+    $values = [];
+    $walk = function ($value, $depth = 0) use (&$walk, &$values) {
+        if ($depth > 5 || count($values) >= 40) {
+            return;
+        }
+        if (is_string($value) || is_numeric($value)) {
+            $values[] = (string) $value;
+            return;
+        }
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                $walk($item, $depth + 1);
+            }
+        }
+    };
+    if (is_array($node)) {
+        foreach (['isrcCode', 'isrc', 'identifier'] as $key) {
+            if (array_key_exists($key, $node)) {
+                $walk($node[$key]);
+            }
+        }
+    }
+    foreach ($values as $value) {
+        if (preg_match('/(?<![A-Z0-9])[A-Z]{2}[- ]?[A-Z0-9]{3}[- ]?[0-9]{2}[- ]?[0-9]{5}(?![A-Z0-9])/i', $value, $match)) {
+            $candidate = strtoupper((string) preg_replace('/[^A-Z0-9]/i', '', $match[0]));
+            if (preg_match('/^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$/D', $candidate)) {
+                return $candidate;
+            }
+        }
+    }
+    return '';
+}
+
 /**
  * تجزیه‌ی HTML صفحه‌ی آهنگ (بدون شبکه) — برای آزمایش هم قابل استفاده است
  */
@@ -885,6 +943,14 @@ function bm_source_parse($html, $url = '') {
     $desc  = bm_source_meta($html, 'name', 'description');
     $og    = bm_source_meta($html, 'property', 'og:image');
     $main  = is_array($ld['main']) ? $ld['main'] : [];
+    $isrc  = bm_source_isrc_from_node($main);
+    if ($isrc === '') {
+        $isrc = bm_source_isrc_from_node([
+            bm_source_meta($html, 'name', 'isrc'),
+            bm_source_meta($html, 'property', 'music:isrc'),
+            bm_source_meta($html, 'property', 'music:isrc_code'),
+        ]);
+    }
 
     /* --- نوع صفحه --- */
     $links = bm_source_media_links($body, $url);
@@ -1105,6 +1171,7 @@ function bm_source_parse($html, $url = '') {
         'mood_slug'    => $mood_slug,
         'crew_links'   => $crew_links,
         'album_url'    => $album_url,
+        'isrc'         => $isrc,
         'source'       => 'page',
     ];
     if ($ld['type'] === '') {

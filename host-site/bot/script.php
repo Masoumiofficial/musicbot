@@ -13,6 +13,8 @@ require_once __DIR__ . '/watermark.php';
 require_once __DIR__ . '/webp.php';
 // خواندن مستقیم صفحه‌ی آهنگ سایت مبدأ (به‌جای API قدیمی که صفحه‌های جدید بیاتوموزیک را نمی‌خواند؛ $bot_source_parser در config.php)
 require_once __DIR__ . '/source.php';
+// هویت canonical آهنگ (ISRC و نام نرمال‌شده) برای جلوگیری از ثبت چندباره از چند منبع
+require_once __DIR__ . '/song-identity.php';
 // ترم‌های ژانر/حال‌وهوا/عوامل (tara_genre, tara_mood, tara_songwriter, …) + فیلد «تاریخ انتشار واقعی» قالب ($bot_release_date_* در config.php)
 require_once __DIR__ . '/terms.php';
 
@@ -1851,6 +1853,7 @@ $song       = bm_clean_text($result['song'] ?? '');
 $artist     = bm_clean_text($result['artist'] ?? '');
 $song_en    = bm_clean_text($result['song_en'] ?? '');
 $artist_en  = bm_clean_text($result['artist_en'] ?? '');
+$bm_isrc    = bm_song_identity_isrc($result['isrc'] ?? ($result['isrc_code'] ?? ''));
 $imageUrl   = trim($result['image'] ?? '');
 
 $music320   = trim($result['music320'] ?? '');
@@ -1960,6 +1963,12 @@ if ($bm_artist_tax_early !== '' && count(bm_split_artists($artist)) === 1 && !te
     }
 }
 
+// کلید track قبل از افزودن شماره‌ی تمایز نگه داشته می‌شود؛ یک آهنگ در منبع دوم با پسوند (2) ساخته نمی‌شود.
+$bm_identity_type = isset($content_type) ? $content_type : '';
+$bm_identity_song = bm_song_identity_track_title($song, $bm_identity_type);
+$bm_identity_song_en = bm_song_identity_track_title($song_en, $bm_identity_type);
+$bm_song_identity_keys = bm_song_identity_keys($artist, $bm_identity_song, $bm_isrc, $artist_en, $bm_identity_song_en);
+
 // قفل canonical پیش از بررسی تکراری و تا پایان درخواست نگه داشته می‌شود؛ cron و ارسال دستی/آرشیو دیگر نمی‌توانند
 // هم‌زمان هر دو از نبودن پست نتیجه بگیرند و یک آهنگ را دوباره بسازند.
 if (!bm_source_lock_hold($postUrl, 15)) {
@@ -1974,6 +1983,26 @@ if ($source_exists) {
     }
     exit('همین آهنگ (همین لینک مبدأ) قبلاً ثبت شده است. ID: ' . intval($source_exists)
         . bm_result_marker('exists', ['reason' => 'source', 'post_id' => $source_exists, 'link' => get_permalink($source_exists), 'message' => 'همین لینک قبلاً ثبت شده (ID ' . $source_exists . ')']));
+}
+
+// قفل هویت آهنگ، بعد از قفل URL: تا ذخیره‌ی پست و متای هویت نگه داشته می‌شود، سپس برای انتقال طولانی رسانه آزاد می‌شود.
+if (!bm_song_identity_lock_hold($bm_song_identity_keys, 5)) {
+    $bm_identity_lock_msg = 'قفل هویت آهنگ در دسترس نیست یا منبع دیگری همین قطعه را ثبت می‌کند؛ برای جلوگیری از نسخه‌ی تکراری چیزی ساخته نشد. چند لحظه بعد دوباره تلاش کنید.';
+    exit('خطا: ' . $bm_identity_lock_msg . bm_result_marker('error', ['reason' => 'identity_busy', 'message' => $bm_identity_lock_msg]));
+}
+$identity_exists = bm_song_identity_find_post($bm_song_identity_keys, $bm_isrc);
+if ($identity_exists) {
+    if (isset($GLOBALS['bm_auto_job']) && is_array($GLOBALS['bm_auto_job'])) {
+        $GLOBALS['bm_auto_job']['exists'] = (int) $identity_exists;
+    }
+    $identity_msg = 'همین آهنگ قبلاً از منبع دیگری ثبت شده است. ID: ' . intval($identity_exists) . ' («' . get_the_title($identity_exists) . '»)';
+    exit($identity_msg . bm_result_marker('exists', [
+        'reason' => 'song_identity',
+        'post_id' => $identity_exists,
+        'link' => get_permalink($identity_exists),
+        'message' => $identity_msg,
+        'isrc' => $bm_isrc !== '',
+    ]));
 }
 
 // عنوان تکراری: با الگوی فعلی («دانلود آهنگ {song} از {artist}») و الگوهای قدیمی («دانلود آهنگ {artist} {song}»)
@@ -2104,6 +2133,8 @@ if (is_wp_error($post_id) || !$post_id) {
 // لینک خام برای گزارش/سازگاری می‌ماند؛ کلید canonical تکرارهای www، اسلاگ متفاوت و query را هم می‌گیرد.
 update_post_meta($post_id, '_bm_source_url', esc_url_raw($postUrl));
 update_post_meta($post_id, '_bm_source_key', bm_source_identity($postUrl));
+bm_song_identity_store($post_id, $bm_song_identity_keys, $bm_isrc);
+bm_song_identity_release_all(); // پست و کلیدهایش ذخیره‌اند؛ مراحل طولانی رسانه زیر قفل هویت نمی‌مانند.
 
 /* -------------------------------------------------------
  |  8) سئو (Rank Math / Yoast) — عنوان متا = عنوان پست («دانلود آهنگ {song} از {artist}»)

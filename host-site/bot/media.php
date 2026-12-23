@@ -282,6 +282,31 @@ function bm_media_single(array $ctx) {
         return bm_media_result('error', 'names', 'نام انگلیسی خواننده/اثر از صفحه‌ی مبدأ به دست نیامد (' . $english . ')');
     }
 
+    $isrc = function_exists('bm_song_identity_isrc') ? bm_song_identity_isrc($page['isrc'] ?? '') : '';
+    $identity_song = function_exists('bm_song_identity_track_title')
+        ? bm_song_identity_track_title($ctx['song'], $ctx['type_cfg']['key'])
+        : $ctx['song'];
+    $identity_song_en = function_exists('bm_song_identity_track_title')
+        ? bm_song_identity_track_title($song_en, $ctx['type_cfg']['key'])
+        : $song_en;
+    $identity_keys = function_exists('bm_song_identity_keys')
+        ? bm_song_identity_keys($ctx['artist'], $identity_song, $isrc, $artist_en, $identity_song_en)
+        : [];
+    if (!$identity_keys || !function_exists('bm_song_identity_lock_hold') || !bm_song_identity_lock_hold($identity_keys, 5)) {
+        return bm_media_result('error', 'identity_busy', 'قفل هویت آهنگ در دسترس نیست یا منبع دیگری همین قطعه را ثبت می‌کند؛ چیزی ساخته نشد.');
+    }
+    $identity_exists = function_exists('bm_song_identity_find_post')
+        ? bm_song_identity_find_post($identity_keys, $isrc)
+        : 0;
+    if ($identity_exists) {
+        return bm_media_result('exists', 'song_identity', 'همین آهنگ قبلاً ثبت شده است (ID ' . (int) $identity_exists . ': ' . get_the_title($identity_exists) . ')', [
+            'post_id' => (int) $identity_exists,
+            'link'    => get_permalink($identity_exists),
+            'title'   => get_the_title($identity_exists),
+            'isrc'    => $isrc !== '',
+        ]);
+    }
+
     $dup = bm_media_duplicate($ctx['type_cfg'], $ctx['artist'], $ctx['song'], $artist_en, $song_en, $ctx['same_title']);
     if ($dup['exists']) {
         return bm_media_result('exists', 'title', 'پستی با همین عنوان هست (ID ' . $dup['exists'] . ': ' . get_the_title($dup['exists']) . ')', [
@@ -298,6 +323,7 @@ function bm_media_single(array $ctx) {
         'song'         => $dup['song'],
         'artist_en'    => $artist_en,
         'song_en'      => $dup['song_en'],
+        'isrc'         => $isrc,
         'cover_url'    => isset($page['image']) ? (string) $page['image'] : '',
         'release_date' => !empty($page['date_jalali']) ? (string) $page['date_jalali'] : (isset($page['date']) ? (string) $page['date'] : ''),
         'post_status'  => 'publish',

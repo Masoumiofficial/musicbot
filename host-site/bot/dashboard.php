@@ -147,6 +147,13 @@ $groups = [
         ],
     ],
     [
+        'id' => 'trend', 'title' => 'ترند موزیک', 'kicker' => 'MUSIC TRENDS',
+        'description' => 'بخش مستقل برای خواندن دو RSS معرفی‌شده و تطبیق ترندها با آرشیو؛ فقط‌خواندنی است و پست، فایل یا کاور نمی‌سازد.',
+        'modules' => [
+            ['file' => __DIR__ . '/trend-scout.php', 'title' => 'رصد ترند موزیک', 'desc' => 'خواندن RSSهای Musicdel و Musics-fa، تطبیق آهنگ‌های آرشیو و نمایش موارد احتمالی تکراری؛ بدون انتشار خودکار یا کپی فایل و کاور.', 'href' => $bot_href('trend-scout.php'), 'icon' => 'spark', 'badge' => 'RSS · فقط‌خواندنی', 'tone' => 'teal', 'cta' => 'باز کردن ترند موزیک', 'search' => 'musicdel musics-fa ترند موزیک music trend trends API فید رتبه‌بندی منبع جدید'],
+        ],
+    ],
+    [
         'id' => 'review', 'title' => 'بازبینی و ترمیم', 'kicker' => 'REVIEW & REPAIR',
         'description' => 'ابزارهای خواندنی و تعمیرات مرحله‌ای؛ پیش از نوشتن، صفحه‌ی هر ابزار را بخوانید و پیش‌نمایش را بررسی کنید.',
         'modules' => [
@@ -161,6 +168,7 @@ $groups = [
         'id' => 'media', 'title' => 'کاور و کیفیت رسانه', 'kicker' => 'MEDIA',
         'description' => 'ابزارهای گروهی کاورها را جدا از انتشار نگه دارید؛ هر دو روند پیش‌نمایش/بازگشت خودشان را دارند.',
         'modules' => [
+            ['file' => __DIR__ . '/cover-studio.php', 'title' => 'طراح کاور اختصاصی آهنگ‌بان', 'desc' => 'ساخت PNG انتزاعی از نام اصلی خواننده و آهنگ؛ پیش‌نمایش زنده و ثبت اختیاری، بدون حذف کاور قبلی.', 'href' => $bot_href('cover-studio.php'), 'icon' => 'palette', 'badge' => '۱۰۸۰×۱۰۸۰ · قابل‌بازگشت', 'tone' => 'violet', 'cta' => 'ساخت کاور اختصاصی', 'search' => 'cover artwork کاور طراحی اختصاصی آهنگ خواننده png'],
             ['file' => __DIR__ . '/watermark-batch.php', 'title' => 'واترمارک دسته‌ای', 'desc' => 'پیش‌نمایش تنظیمات و پردازش مرحله‌ای؛ نسخه‌ی اصلی کاور برای بازگشت نگه داشته می‌شود.', 'href' => $bot_href('watermark-batch.php'), 'icon' => 'palette', 'badge' => 'قابل‌بازگشت', 'tone' => 'violet', 'cta' => 'باز کردن ابزار واترمارک', 'search' => 'logo watermark لوگو کاور نسخه اصلی'],
             ['file' => __DIR__ . '/webp-batch.php', 'title' => 'WebP دسته‌ای', 'desc' => 'ساخت دوباره‌ی اندازه‌های نمایشی از تصویر اصلی؛ امکان برگشت به JPEG در همان ابزار.', 'href' => $bot_href('webp-batch.php'), 'icon' => 'image', 'badge' => 'قابل‌بازگشت', 'tone' => 'blue', 'cta' => 'مدیریت WebP', 'search' => 'webp jpeg تصویر حجم بهینه سازی'],
         ],
@@ -171,6 +179,7 @@ $groups = [
         'modules' => [
             ['file' => __DIR__ . '/domain-tool.php', 'title' => 'مدیریت دامنه‌ی لینک‌ها', 'desc' => 'پیدا کردن یا اصلاح دسته‌ای لینک‌ها؛ پیش‌نمایش را با دقت بررسی و از اجرای واقعی جدا کنید.', 'href' => $bot_href('domain-tool.php'), 'icon' => 'link', 'badge' => 'احتیاط', 'tone' => 'amber', 'cta' => 'باز کردن ابزار دامنه', 'search' => 'domain دامنه لینک داخلی تغییر هاست'],
             ['file' => __DIR__ . '/duplicate-songs.php', 'title' => 'پاک‌سازی آهنگ‌های تکراری', 'desc' => 'شناسایی پست‌های تکراری وردپرس و فایل‌های MP3 با پسوند 2؛ پیش از حذف، تطبیق هش و لینک‌های فعال بررسی می‌شوند.', 'href' => $bot_href('duplicate-songs.php'), 'icon' => 'download', 'badge' => 'پیش‌نمایش و تأیید', 'tone' => 'amber', 'cta' => 'اسکن آهنگ‌های تکراری', 'search' => 'duplicate آهنگ تکراری فایل 2 mp3 هاست دانلود حذف وردپرس trash'],
+            ['file' => __DIR__ . '/song-identity-backfill.php', 'title' => 'آماده‌سازی آرشیو برای تشخیص آهنگ تکراری', 'desc' => 'درج کلید یکتای ISRC/خواننده/آهنگ روی ۱۰۰ پست در هر مرحله؛ فقط متای داخلی عوض می‌شود و محتوای پست دست‌نخورده می‌ماند.', 'href' => $bot_href('song-identity-backfill.php'), 'icon' => 'scan', 'badge' => '۱۰۰تایی · غیرمخرب', 'tone' => 'teal', 'cta' => 'ادامه‌ی آماده‌سازی', 'search' => 'identity fingerprint isrc شناسه یکتا backfill duplicate تشخیص منبع'],
             ['file' => __DIR__ . '/cleanup-duplicate-remix-titles.php', 'title' => 'اصلاح عنوان ریمیکس تکراری', 'desc' => 'فهرست پیشنهادها را مرور کنید؛ فقط موردهای انتخاب‌شده با تأیید ابزار اصلاح می‌شوند.', 'href' => $bot_href('cleanup-duplicate-remix-titles.php'), 'icon' => 'check', 'badge' => 'یک‌باره', 'tone' => 'violet', 'cta' => 'مرور عنوان‌ها', 'search' => 'duplicate title remix عنوان تکراری'],
             ['file' => __DIR__ . '/cleanup-double-remix.php', 'title' => 'اصلاح نامک نوع تکراری', 'desc' => 'پیدا کردن پسوند تکراری ریمیکس، آلبوم یا ویدیو؛ فقط نامک پست‌های انتخابی عوض می‌شود.', 'href' => $bot_href('cleanup-double-remix.php'), 'icon' => 'check', 'badge' => 'یک‌باره', 'tone' => 'violet', 'cta' => 'مرور نامک‌ها', 'search' => 'slug permalink نامک ریمیکس آلبوم ویدیو تکراری'],
             ['file' => __DIR__ . '/merge-artist.php', 'title' => 'ادغام هنرمندان', 'desc' => 'ابزار پیش‌نمایش و ادغام ترم‌های هنرمند؛ شناسه‌ی مبدأ و مقصد را با دقت کنترل کنید.', 'href' => $bot_href('merge-artist.php'), 'icon' => 'layers', 'badge' => 'تغییر داده', 'tone' => 'amber', 'cta' => 'راهنمای ادغام', 'search' => 'merge artist هنرمند ترم taxonomy ادغام'],
@@ -226,6 +235,7 @@ $backup_url = 'https://raw.githubusercontent.com/Masoumiofficial/musicbot/2c7fb7
         <nav class="side-nav" aria-label="ناوبری پنل">
             <a class="side-link is-active" href="#top"><span class="side-icon"><?php echo $icon['spark']; ?></span><span>نمای کلی</span></a>
             <a class="side-link" href="#publish"><span class="side-icon"><?php echo $icon['note']; ?></span><span>انتشار و آرشیو</span></a>
+            <a class="side-link" href="#trend"><span class="side-icon"><?php echo $icon['spark']; ?></span><span>ترند موزیک</span></a>
             <a class="side-link" href="#review"><span class="side-icon"><?php echo $icon['check']; ?></span><span>بازبینی و ترمیم</span></a>
             <a class="side-link" href="#media"><span class="side-icon"><?php echo $icon['image']; ?></span><span>کاور و رسانه</span></a>
             <a class="side-link" href="#maintenance"><span class="side-icon"><?php echo $icon['settings']; ?></span><span>نگه‌داری</span></a>

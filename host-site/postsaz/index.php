@@ -67,6 +67,7 @@ function ps_ui_single_form($tab, array $types, array $defaults_map, array $categ
             <?php ps_ui_status('publish'); ?>
             <?php ps_ui_text('artist', 'نام خواننده (فارسی)', ['required' => true, 'placeholder' => 'محسن یگانه — برای چند نفر: «الف و ب»']); ?>
             <?php ps_ui_text('song', 'نام اثر (فارسی)', ['required' => true, 'placeholder' => 'سرنوشت']); ?>
+            <?php ps_ui_text('isrc', 'کد ISRC (اختیاری)', ['dir' => 'ltr', 'placeholder' => 'IRABC2600001', 'hint' => 'برای تشخیص دقیق قطعه‌های هم‌نام؛ اگر ندارید خالی بگذارید']); ?>
             <?php ps_ui_text('artist_en', 'نام خواننده (انگلیسی)', ['required' => true, 'dir' => 'ltr', 'placeholder' => 'Mohsen Yeganeh', 'hint' => 'پوشه‌ی هاست دانلود و نام فایل‌ها از همین نام ساخته می‌شود']); ?>
             <?php ps_ui_text('song_en', 'نام اثر (انگلیسی)', ['required' => true, 'dir' => 'ltr', 'placeholder' => 'Sarnevesht']); ?>
             <?php ps_ui_release_date('تاریخ انتشار واقعی اثر'); ?>
